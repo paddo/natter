@@ -21,7 +21,13 @@ enum Cmd {
     /// List your chats with their ids
     Chats,
     /// Send a message to a chat, named by a case-insensitive substring or a chat id
-    Send { chat: String, message: String },
+    Send {
+        chat: String,
+        message: String,
+        /// send as plain text instead of rendering Markdown
+        #[arg(long)]
+        plain: bool,
+    },
     /// Outlook mail
     Mail {
         #[command(subcommand)]
@@ -54,6 +60,9 @@ enum MailCmd {
         body: String,
         #[arg(long = "attach")]
         attach: Vec<PathBuf>,
+        /// send as plain text instead of rendering Markdown
+        #[arg(long)]
+        plain: bool,
     },
     /// Reply to a message; --all for reply-all
     Reply {
@@ -64,6 +73,9 @@ enum MailCmd {
         all: bool,
         #[arg(long = "attach")]
         attach: Vec<PathBuf>,
+        /// send as plain text instead of rendering Markdown
+        #[arg(long)]
+        plain: bool,
     },
     /// List a message's attachments with their ids
     Attachments { id: String },
@@ -88,15 +100,15 @@ fn main() -> Result<()> {
     match cmd {
         Cmd::Login => graph::login(&client),
         Cmd::Chats => chat::chats(&client),
-        Cmd::Send { chat, message } => chat::send(&client, &chat, &message),
+        Cmd::Send { chat, message, plain } => chat::send(&client, &chat, &message, plain),
         Cmd::Mail { cmd } => match cmd {
             MailCmd::List { folder, count } => mail::list(&client, &folder, count),
             MailCmd::Read { id } => mail::read(&client, &id),
-            MailCmd::Send { to, cc, bcc, subject, body, attach } => {
-                mail::send(&client, &to, &cc, &bcc, &subject, &body, &attach)
+            MailCmd::Send { to, cc, bcc, subject, body, attach, plain } => {
+                mail::send(&client, &to, &cc, &bcc, &subject, &body, &attach, plain)
             }
-            MailCmd::Reply { id, body, all, attach } => {
-                mail::reply(&client, &id, &body, all, &attach)
+            MailCmd::Reply { id, body, all, attach, plain } => {
+                mail::reply(&client, &id, &body, all, &attach, plain)
             }
             MailCmd::Attachments { id } => mail::attachments(&client, &id),
             MailCmd::Download { id, attachment, out } => {

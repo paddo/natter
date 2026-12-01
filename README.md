@@ -32,6 +32,8 @@ natter mail download <message-id> --out ./dir       # all attachments; --attachm
 
 `login` opens a device-code sign-in and stores the resulting token in your keychain. A chat is matched by a case-insensitive substring of its name; a value starting with `19:` and containing `@` is treated as a chat id. Attachments at or above 3 MB upload through a Graph upload session.
 
+Message bodies (Teams `send`, mail `send` and `reply`) are rendered from Markdown, so ```code``` fences keep their whitespace, and `**bold**`, lists and links format. Pass `--plain` to send the text as typed.
+
 ## How the auth works
 
 Microsoft Graph is the supported API for Teams and mail, but many tenants require admin consent for scopes like `Chat.ReadWrite` and `Mail.ReadWrite`, which a plain sign-in cannot grant.

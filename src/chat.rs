@@ -2,7 +2,7 @@ use anyhow::{anyhow, bail, Result};
 use reqwest::blocking::Client;
 use serde::Deserialize;
 
-use crate::graph::{check, encode, graph_token, one_line, only_graph, GRAPH};
+use crate::graph::{check, encode, graph_token, one_line, only_graph, to_html, GRAPH};
 
 #[derive(Deserialize)]
 struct ChatPage {
@@ -60,14 +60,19 @@ pub fn chats(client: &Client) -> Result<()> {
     Ok(())
 }
 
-pub fn send(client: &Client, chat: &str, message: &str) -> Result<()> {
+pub fn send(client: &Client, chat: &str, message: &str, plain: bool) -> Result<()> {
     let token = graph_token(client)?;
     let id = resolve_chat(client, &token, chat)?;
+    let body = if plain {
+        serde_json::json!({ "contentType": "text", "content": message })
+    } else {
+        serde_json::json!({ "contentType": "html", "content": to_html(message) })
+    };
     check(
         client
             .post(format!("{GRAPH}/chats/{}/messages", encode(&id)))
             .bearer_auth(&token)
-            .json(&serde_json::json!({ "body": { "content": message } }))
+            .json(&serde_json::json!({ "body": body }))
             .send()?,
     )?;
     println!("Sent.");

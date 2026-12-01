@@ -1,4 +1,5 @@
 use anyhow::{anyhow, bail, Context, Result};
+use pulldown_cmark::{html, Event, Options, Parser};
 use reqwest::blocking::{Client, Response};
 use serde::Deserialize;
 use std::{thread, time::{Duration, Instant}};
@@ -72,6 +73,19 @@ pub fn only_graph(url: &str) -> Result<&str> {
     } else {
         bail!("refusing a pagination link that is not on graph.microsoft.com")
     }
+}
+
+// Render a message body from Markdown so code fences keep their whitespace and formatting shows.
+// A soft line break becomes a hard one, because a line break typed into a message is meant literally.
+pub fn to_html(md: &str) -> String {
+    let parser = Parser::new_ext(md, Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES)
+        .map(|e| match e {
+            Event::SoftBreak => Event::HardBreak,
+            other => other,
+        });
+    let mut out = String::new();
+    html::push_html(&mut out, parser);
+    out
 }
 
 // Entra answers pending polls and refresh failures with an error JSON, so the body is parsed on any

@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use crate::graph::{check, clean, encode, graph_token, one_line, only_graph, snippet, GRAPH};
+use crate::graph::{check, clean, encode, graph_token, one_line, only_graph, snippet, to_html, GRAPH};
 
 // Graph adds an attachment under 3 MB inline; at or above it the upload-session flow is required.
 const SMALL_ATTACH_LIMIT: u64 = 3 * 1024 * 1024;
@@ -211,11 +211,17 @@ pub fn send(
     subject: &str,
     body: &str,
     attach: &[PathBuf],
+    plain: bool,
 ) -> Result<()> {
     let token = graph_token(client)?;
+    let (content_type, content) = if plain {
+        ("text", body.to_string())
+    } else {
+        ("html", to_html(body))
+    };
     let message = json!({
         "subject": subject,
-        "body": { "contentType": "text", "content": body },
+        "body": { "contentType": content_type, "content": content },
         "toRecipients": recipients(to),
         "ccRecipients": recipients(cc),
         "bccRecipients": recipients(bcc),
@@ -243,15 +249,16 @@ pub fn send(
     Ok(())
 }
 
-pub fn reply(client: &Client, id: &str, body: &str, all: bool, attach: &[PathBuf]) -> Result<()> {
+pub fn reply(client: &Client, id: &str, body: &str, all: bool, attach: &[PathBuf], plain: bool) -> Result<()> {
     let token = graph_token(client)?;
+    let comment = if plain { body.to_string() } else { to_html(body) };
     if attach.is_empty() {
         let verb = if all { "replyAll" } else { "reply" };
         check(
             client
                 .post(format!("{GRAPH}/me/messages/{}/{verb}", encode(id)))
                 .bearer_auth(&token)
-                .json(&json!({ "comment": body }))
+                .json(&json!({ "comment": comment }))
                 .send()?,
         )?;
     } else {
@@ -261,7 +268,7 @@ pub fn reply(client: &Client, id: &str, body: &str, all: bool, attach: &[PathBuf
             client
                 .post(format!("{GRAPH}/me/messages/{}/{verb}", encode(id)))
                 .bearer_auth(&token)
-                .json(&json!({ "comment": body }))
+                .json(&json!({ "comment": comment }))
                 .send()?,
         )?
         .json()?;
