@@ -36,13 +36,16 @@ struct TokenResponse {
 }
 
 fn token_path() -> Result<PathBuf> {
-    let home = std::env::var_os("HOME").ok_or_else(|| anyhow!("HOME is not set"))?;
+    let home = std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .ok_or_else(|| anyhow!("HOME is not set"))?;
     Ok(PathBuf::from(home).join(".config/natter/refresh_token"))
 }
 
 fn read_token() -> Result<String> {
     let path = token_path()?;
     match fs::read_to_string(&path) {
+        Ok(s) if s.trim().is_empty() => bail!("not signed in; run `natter login`"),
         Ok(s) => Ok(s.trim().to_string()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             bail!("not signed in; run `natter login`")
@@ -51,28 +54,26 @@ fn read_token() -> Result<String> {
     }
 }
 
-// The refresh token is the long-lived credential, so the file is 0600 under a 0700 directory.
+// The refresh token is the long-lived credential, so the file is 0600 under a 0700 directory. It is
+// written to a temp file and renamed over the target, so a crash cannot leave the only copy empty.
 fn write_token(token: &str) -> Result<()> {
     let path = token_path()?;
     let dir = path.parent().expect("token path has a parent");
     fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).ok();
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+        .with_context(|| format!("securing {}", dir.display()))?;
+    let tmp = dir.join(format!("refresh_token.{}.tmp", std::process::id()));
     let mut f = fs::OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(true)
         .mode(0o600)
-        .open(&path)
-        .with_context(|| format!("writing {}", path.display()))?;
+        .open(&tmp)
+        .with_context(|| format!("writing {}", tmp.display()))?;
     f.write_all(token.as_bytes())
-        .with_context(|| format!("writing {}", path.display()))?;
+        .with_context(|| format!("writing {}", tmp.display()))?;
+    fs::rename(&tmp, &path).with_context(|| format!("replacing {}", path.display()))?;
     Ok(())
-}
-
-fn clear_token() {
-    if let Ok(path) = token_path() {
-        let _ = fs::remove_file(path);
-    }
 }
 
 pub fn snippet(s: &str) -> String {
@@ -122,6 +123,9 @@ pub fn to_html(md: &str) -> String {
     let parser = Parser::new_ext(md, Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES)
         .map(|e| match e {
             Event::SoftBreak => Event::HardBreak,
+            // pulldown emits inline/block HTML verbatim; as text it is escaped, so a literal
+            // <name> or Vec<T> in a message survives instead of being read as a tag.
+            Event::Html(t) | Event::InlineHtml(t) => Event::Text(t),
             other => other,
         });
     let mut out = String::new();
@@ -211,7 +215,6 @@ pub fn graph_token(client: &Client) -> Result<String> {
     )?;
     if let Some(e) = tr.error {
         if e == "invalid_grant" {
-            clear_token();
             bail!("session expired; run `natter login`");
         }
         bail!("token redeem failed ({e}): {}", tr.error_description.unwrap_or_default());

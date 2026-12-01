@@ -203,6 +203,7 @@ struct Created {
     id: String,
 }
 
+#[allow(clippy::too_many_arguments)] // a CLI command's distinct options; a struct would not help
 pub fn send(
     client: &Client,
     to: &[String],
@@ -249,9 +250,26 @@ pub fn send(
     Ok(())
 }
 
+// A reply's comment is always placed into an HTML body, so a --plain comment is escaped and its
+// newlines turned into <br>, rather than sent as text that the client would read as markup.
+fn escape_br(s: &str) -> String {
+    let mut out = String::new();
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\n' => out.push_str("<br>"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 pub fn reply(client: &Client, id: &str, body: &str, all: bool, attach: &[PathBuf], plain: bool) -> Result<()> {
     let token = graph_token(client)?;
-    let comment = if plain { body.to_string() } else { to_html(body) };
+    let comment = if plain { escape_br(body) } else { to_html(body) };
     if attach.is_empty() {
         let verb = if all { "replyAll" } else { "reply" };
         check(

@@ -16,7 +16,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Sign in once with the device-code flow; stores the refresh token in the keychain
+    /// Sign in once with the device-code flow; stores the refresh token in ~/.config/natter/refresh_token
     Login,
     /// List your chats with their ids
     Chats,

@@ -8,7 +8,7 @@ Microsoft Teams chats and Outlook mail from the command line, as yourself. No bo
 cargo install --path .
 ```
 
-macOS and Linux.
+macOS and Linux. Upgrading from a build that used the keychain? Run `natter login` once to store the token in the file.
 
 ## Use
 
