@@ -1,0 +1,153 @@
+use anyhow::{anyhow, bail, Context, Result};
+use reqwest::blocking::{Client, Response};
+use serde::Deserialize;
+use std::{thread, time::{Duration, Instant}};
+
+const TEAMS_CLIENT: &str = "1fec8e78-bce4-4aaf-ab1b-5451cc387264";
+const OFFICE_CLIENT: &str = "d3590ed6-52b3-4102-aeff-aad2292ab01c";
+const AUTHORITY: &str = "https://login.microsoftonline.com/organizations/oauth2/v2.0";
+const NATIVE_SCOPE: &str = "offline_access openid profile https://api.spaces.skype.com/.default";
+const GRAPH_SCOPE: &str = "https://graph.microsoft.com/Chat.ReadWrite https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send offline_access";
+const KEYRING_SERVICE: &str = "natter";
+const KEYRING_USER: &str = "refresh_token";
+
+pub const GRAPH: &str = "https://graph.microsoft.com/v1.0";
+
+#[derive(Deserialize)]
+struct DeviceCode {
+    device_code: String,
+    interval: u64,
+    expires_in: u64,
+    message: String,
+}
+
+#[derive(Deserialize)]
+struct TokenResponse {
+    access_token: Option<String>,
+    refresh_token: Option<String>,
+    error: Option<String>,
+    error_description: Option<String>,
+}
+
+fn keyring() -> Result<keyring::Entry> {
+    keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).context("keychain entry")
+}
+
+pub fn snippet(s: &str) -> String {
+    let s = s.trim();
+    match s.char_indices().nth(400) {
+        Some((i, _)) => format!("{}…", &s[..i]),
+        None => s.to_string(),
+    }
+}
+
+// A Graph message or attachment id can hold /, + and =, so it must be percent-encoded as one path
+// segment before it goes into a URL.
+pub fn encode(s: &str) -> String {
+    urlencoding::encode(s).into_owned()
+}
+
+// Entra answers pending polls and refresh failures with an error JSON, so the body is parsed on any
+// status; a non-JSON body (a gateway 5xx, say) is reported with its status instead of an opaque
+// decode error.
+fn token_post(client: &Client, params: &[(&str, &str)]) -> Result<TokenResponse> {
+    let resp = client.post(format!("{AUTHORITY}/token")).form(params).send()?;
+    let status = resp.status();
+    let body = resp.text()?;
+    serde_json::from_str(&body)
+        .map_err(|_| anyhow!("token endpoint returned {status}: {}", snippet(&body)))
+}
+
+pub fn check(resp: Response) -> Result<Response> {
+    let status = resp.status();
+    if status.is_success() {
+        return Ok(resp);
+    }
+    let body = resp.text().unwrap_or_default();
+    bail!("Graph returned {status}: {}", snippet(&body))
+}
+
+// Device-code against the Teams client asks only for a Teams-native scope, which the tenant has
+// already consented, so no admin approval is prompted. The refresh token it returns is a FOCI
+// family token; graph_token() redeems it for a Graph audience.
+pub fn login(client: &Client) -> Result<()> {
+    let dc: DeviceCode = check(
+        client
+            .post(format!("{AUTHORITY}/devicecode"))
+            .form(&[("client_id", TEAMS_CLIENT), ("scope", NATIVE_SCOPE)])
+            .send()?,
+    )?
+    .json()?;
+    println!("{}", dc.message);
+
+    let params = [
+        ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+        ("client_id", TEAMS_CLIENT),
+        ("device_code", dc.device_code.as_str()),
+    ];
+    let deadline = Instant::now() + Duration::from_secs(dc.expires_in);
+    let mut interval = dc.interval;
+    loop {
+        thread::sleep(Duration::from_secs(interval));
+        if Instant::now() >= deadline {
+            bail!("the device code expired; run `natter login` again");
+        }
+        let tr = match token_post(client, &params) {
+            Ok(tr) => tr,
+            Err(e) => match e.downcast_ref::<reqwest::Error>() {
+                Some(re) if re.is_timeout() || re.is_connect() || re.is_request() => continue,
+                _ => return Err(e),
+            },
+        };
+        if let Some(rt) = tr.refresh_token {
+            keyring()?.set_password(&rt)?;
+            println!("Signed in.");
+            return Ok(());
+        }
+        match tr.error.as_deref() {
+            Some("authorization_pending") => continue,
+            Some("slow_down") => {
+                interval += 5;
+                continue;
+            }
+            Some(e) => bail!("{e}: {}", tr.error_description.unwrap_or_default()),
+            None => bail!("no token and no error in the response"),
+        }
+    }
+}
+
+// Redeem the stored FOCI refresh token against the Office client for a Graph token. Each redeem
+// rotates the refresh token, so persist the new one; the old one is dead once the server answers.
+pub fn graph_token(client: &Client) -> Result<String> {
+    let entry = keyring()?;
+    let rt = match entry.get_password() {
+        Ok(rt) => rt,
+        Err(keyring::Error::NoEntry) => bail!("not signed in; run `natter login`"),
+        Err(e) => return Err(e).context("reading the refresh token from the keychain"),
+    };
+    let tr = token_post(
+        client,
+        &[
+            ("grant_type", "refresh_token"),
+            ("client_id", OFFICE_CLIENT),
+            ("refresh_token", rt.as_str()),
+            ("scope", GRAPH_SCOPE),
+        ],
+    )?;
+    if let Some(e) = tr.error {
+        if e == "invalid_grant" {
+            entry.delete_credential().ok();
+            bail!("session expired; run `natter login`");
+        }
+        bail!("token redeem failed ({e}): {}", tr.error_description.unwrap_or_default());
+    }
+    let access = tr
+        .access_token
+        .ok_or_else(|| anyhow!("no access token in the response"))?;
+    if let Some(new_rt) = tr.refresh_token {
+        entry
+            .set_password(&new_rt)
+            .context("the refresh token rotated but could not be saved; re-run `natter login`")?;
+    }
+    Ok(access)
+}
