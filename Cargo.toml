@@ -1,0 +1,15 @@
+[package]
+name = "natter"
+version = "0.1.0"
+edition = "2021"
+description = "Post and read Microsoft Teams chats from the command line, as yourself"
+license = "MIT"
+repository = "https://github.com/paddo/natter"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+keyring = { version = "3", features = ["apple-native"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
