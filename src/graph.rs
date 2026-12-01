@@ -136,7 +136,10 @@ pub fn graph_token(client: &Client) -> Result<String> {
     )?;
     if let Some(e) = tr.error {
         if e == "invalid_grant" {
-            entry.delete_credential().ok();
+            // Only clear the token if a concurrent run has not already rotated it.
+            if entry.get_password().ok().as_deref() == Some(rt.as_str()) {
+                entry.delete_credential().ok();
+            }
             bail!("session expired; run `natter login`");
         }
         bail!("token redeem failed ({e}): {}", tr.error_description.unwrap_or_default());
