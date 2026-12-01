@@ -2,15 +2,20 @@ use anyhow::{anyhow, bail, Context, Result};
 use pulldown_cmark::{html, Event, Options, Parser};
 use reqwest::blocking::{Client, Response};
 use serde::Deserialize;
-use std::{thread, time::{Duration, Instant}};
+use std::{
+    fs,
+    io::Write,
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    path::PathBuf,
+    thread,
+    time::{Duration, Instant},
+};
 
 const TEAMS_CLIENT: &str = "1fec8e78-bce4-4aaf-ab1b-5451cc387264";
 const OFFICE_CLIENT: &str = "d3590ed6-52b3-4102-aeff-aad2292ab01c";
 const AUTHORITY: &str = "https://login.microsoftonline.com/organizations/oauth2/v2.0";
 const NATIVE_SCOPE: &str = "offline_access openid profile https://api.spaces.skype.com/.default";
 const GRAPH_SCOPE: &str = "https://graph.microsoft.com/Chat.ReadWrite https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send offline_access";
-const KEYRING_SERVICE: &str = "natter";
-const KEYRING_USER: &str = "refresh_token";
 
 pub const GRAPH: &str = "https://graph.microsoft.com/v1.0";
 
@@ -30,8 +35,44 @@ struct TokenResponse {
     error_description: Option<String>,
 }
 
-fn keyring() -> Result<keyring::Entry> {
-    keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).context("keychain entry")
+fn token_path() -> Result<PathBuf> {
+    let home = std::env::var_os("HOME").ok_or_else(|| anyhow!("HOME is not set"))?;
+    Ok(PathBuf::from(home).join(".config/natter/refresh_token"))
+}
+
+fn read_token() -> Result<String> {
+    let path = token_path()?;
+    match fs::read_to_string(&path) {
+        Ok(s) => Ok(s.trim().to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            bail!("not signed in; run `natter login`")
+        }
+        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+    }
+}
+
+// The refresh token is the long-lived credential, so the file is 0600 under a 0700 directory.
+fn write_token(token: &str) -> Result<()> {
+    let path = token_path()?;
+    let dir = path.parent().expect("token path has a parent");
+    fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).ok();
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&path)
+        .with_context(|| format!("writing {}", path.display()))?;
+    f.write_all(token.as_bytes())
+        .with_context(|| format!("writing {}", path.display()))?;
+    Ok(())
+}
+
+fn clear_token() {
+    if let Ok(path) = token_path() {
+        let _ = fs::remove_file(path);
+    }
 }
 
 pub fn snippet(s: &str) -> String {
@@ -139,7 +180,7 @@ pub fn login(client: &Client) -> Result<()> {
             continue;
         };
         if let Some(rt) = tr.refresh_token {
-            keyring()?.set_password(&rt)?;
+            write_token(&rt)?;
             println!("Signed in.");
             return Ok(());
         }
@@ -158,12 +199,7 @@ pub fn login(client: &Client) -> Result<()> {
 // Redeem the stored FOCI refresh token against the Office client for a Graph token. Each redeem
 // returns a fresh refresh token; store it so the sign-in keeps working.
 pub fn graph_token(client: &Client) -> Result<String> {
-    let entry = keyring()?;
-    let rt = match entry.get_password() {
-        Ok(rt) => rt,
-        Err(keyring::Error::NoEntry) => bail!("not signed in; run `natter login`"),
-        Err(e) => return Err(e).context("reading the refresh token from the keychain"),
-    };
+    let rt = read_token()?;
     let tr = token_post(
         client,
         &[
@@ -175,6 +211,7 @@ pub fn graph_token(client: &Client) -> Result<String> {
     )?;
     if let Some(e) = tr.error {
         if e == "invalid_grant" {
+            clear_token();
             bail!("session expired; run `natter login`");
         }
         bail!("token redeem failed ({e}): {}", tr.error_description.unwrap_or_default());
@@ -183,8 +220,7 @@ pub fn graph_token(client: &Client) -> Result<String> {
         .access_token
         .ok_or_else(|| anyhow!("no access token in the response"))?;
     if let Some(new_rt) = tr.refresh_token {
-        entry
-            .set_password(&new_rt)
+        write_token(&new_rt)
             .context("the refresh token rotated but could not be saved; re-run `natter login`")?;
     }
     Ok(access)
