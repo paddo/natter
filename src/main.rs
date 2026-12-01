@@ -35,7 +35,7 @@ enum MailCmd {
     List {
         #[arg(long, default_value = "inbox")]
         folder: String,
-        #[arg(short = 'n', long, default_value_t = 20)]
+        #[arg(short = 'n', long, default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..))]
         count: u32,
     },
     /// Show a message by id

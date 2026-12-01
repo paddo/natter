@@ -2,7 +2,7 @@ use anyhow::{anyhow, bail, Result};
 use reqwest::blocking::Client;
 use serde::Deserialize;
 
-use crate::graph::{check, graph_token, GRAPH};
+use crate::graph::{check, encode, graph_token, one_line, only_graph, GRAPH};
 
 #[derive(Deserialize)]
 struct ChatPage {
@@ -46,8 +46,7 @@ fn fetch_chats(client: &Client, token: &str) -> Result<Vec<Chat>> {
         let page: ChatPage = check(client.get(&url).bearer_auth(token).send()?)?.json()?;
         chats.extend(page.value);
         match page.next {
-            Some(n) if n.starts_with("https://graph.microsoft.com/") => url = n,
-            Some(_) => bail!("refusing a pagination link that is not on graph.microsoft.com"),
+            Some(n) => url = only_graph(&n)?.to_string(),
             None => return Ok(chats),
         }
     }
@@ -56,7 +55,7 @@ fn fetch_chats(client: &Client, token: &str) -> Result<Vec<Chat>> {
 pub fn chats(client: &Client) -> Result<()> {
     let token = graph_token(client)?;
     for c in fetch_chats(client, &token)? {
-        println!("{:9}  {:36.36}  {}", c.chat_type, c.label(), c.id);
+        println!("{:9}  {:36.36}  {}", c.chat_type, one_line(&c.label()), c.id);
     }
     Ok(())
 }
@@ -66,7 +65,7 @@ pub fn send(client: &Client, chat: &str, message: &str) -> Result<()> {
     let id = resolve_chat(client, &token, chat)?;
     check(
         client
-            .post(format!("{GRAPH}/chats/{id}/messages"))
+            .post(format!("{GRAPH}/chats/{}/messages", encode(&id)))
             .bearer_auth(&token)
             .json(&serde_json::json!({ "body": { "content": message } }))
             .send()?,

@@ -47,6 +47,33 @@ pub fn encode(s: &str) -> String {
     urlencoding::encode(s).into_owned()
 }
 
+fn unsafe_char(c: char) -> bool {
+    c.is_control()
+        || ('\u{202a}'..='\u{202e}').contains(&c)
+        || ('\u{2066}'..='\u{2069}').contains(&c)
+}
+
+// Other people control subjects, names, topics and bodies, so strip control and bidi characters
+// before printing: a value could otherwise inject terminal escapes or forge a line of output.
+pub fn one_line(s: &str) -> String {
+    s.chars().filter(|c| !unsafe_char(*c)).collect()
+}
+
+// As one_line, but keep the newlines and tabs that a message body needs.
+pub fn clean(s: &str) -> String {
+    s.chars()
+        .filter(|c| *c == '\n' || *c == '\t' || !unsafe_char(*c))
+        .collect()
+}
+
+pub fn only_graph(url: &str) -> Result<&str> {
+    if url.starts_with("https://graph.microsoft.com/") {
+        Ok(url)
+    } else {
+        bail!("refusing a pagination link that is not on graph.microsoft.com")
+    }
+}
+
 // Entra answers pending polls and refresh failures with an error JSON, so the body is parsed on any
 // status; a non-JSON body (a gateway 5xx, say) is reported with its status instead of an opaque
 // decode error.
@@ -117,7 +144,7 @@ pub fn login(client: &Client) -> Result<()> {
 }
 
 // Redeem the stored FOCI refresh token against the Office client for a Graph token. Each redeem
-// rotates the refresh token, so persist the new one; the old one is dead once the server answers.
+// returns a fresh refresh token; store it so the sign-in keeps working.
 pub fn graph_token(client: &Client) -> Result<String> {
     let entry = keyring()?;
     let rt = match entry.get_password() {
@@ -136,10 +163,6 @@ pub fn graph_token(client: &Client) -> Result<String> {
     )?;
     if let Some(e) = tr.error {
         if e == "invalid_grant" {
-            // Only clear the token if a concurrent run has not already rotated it.
-            if entry.get_password().ok().as_deref() == Some(rt.as_str()) {
-                entry.delete_credential().ok();
-            }
             bail!("session expired; run `natter login`");
         }
         bail!("token redeem failed ({e}): {}", tr.error_description.unwrap_or_default());

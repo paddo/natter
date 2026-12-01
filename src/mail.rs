@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use crate::graph::{check, encode, graph_token, snippet, GRAPH};
+use crate::graph::{check, clean, encode, graph_token, one_line, only_graph, snippet, GRAPH};
 
 // Graph adds an attachment under 3 MB inline; at or above it the upload-session flow is required.
 const SMALL_ATTACH_LIMIT: u64 = 3 * 1024 * 1024;
@@ -18,24 +18,8 @@ const SMALL_ATTACH_LIMIT: u64 = 3 * 1024 * 1024;
 const MAX_ATTACH: u64 = 150 * 1024 * 1024;
 // Graph's per-PUT ceiling for an attachment upload session is 4 MB.
 const UPLOAD_CHUNK: usize = 4 * 1024 * 1024;
-// Large attachment transfers need more than the client-wide timeout.
+// Large attachment transfers and a slow send need more than the client-wide timeout.
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(300);
-
-// Other people control subjects, names and bodies, so strip control characters (bar tab and
-// newline) before printing: a mail could otherwise inject terminal escape sequences.
-fn clean(s: &str) -> String {
-    s.chars()
-        .filter(|c| *c == '\n' || *c == '\t' || !c.is_control())
-        .collect()
-}
-
-fn only_graph(url: &str) -> Result<&str> {
-    if url.starts_with("https://graph.microsoft.com/") {
-        Ok(url)
-    } else {
-        bail!("refusing a pagination link that is not on graph.microsoft.com")
-    }
-}
 
 #[derive(Deserialize)]
 struct EmailAddress {
@@ -50,6 +34,7 @@ struct Recipient {
 }
 
 impl Recipient {
+    // Full form for message headers, where the whole line is shown.
     fn display(&self) -> String {
         let Some(a) = &self.email_address else {
             return String::new();
@@ -60,6 +45,15 @@ impl Recipient {
             (Some(n), None) => n.to_string(),
             (None, Some(addr)) => addr.to_string(),
             (None, None) => String::new(),
+        }
+    }
+
+    // Address-first for the list column, where truncation could otherwise hide a spoofed address
+    // behind a display name.
+    fn short(&self) -> String {
+        match &self.email_address {
+            Some(a) => a.address.clone().or_else(|| a.name.clone()).unwrap_or_default(),
+            None => String::new(),
         }
     }
 }
@@ -98,12 +92,12 @@ pub fn list(client: &Client, folder: &str, count: u32) -> Result<()> {
             let unread = if m.is_read == Some(false) { '*' } else { ' ' };
             let att = if m.has_attachments == Some(true) { '+' } else { ' ' };
             let when = m.received.unwrap_or_default().replacen('T', " ", 1);
-            let who = m.from.map(|f| f.display()).unwrap_or_default();
+            let who = m.from.map(|f| f.short()).unwrap_or_default();
             println!(
                 "{unread}{att} {:16.16}  {:26.26}  {:44.44}  {}",
-                clean(&when),
-                clean(&who),
-                clean(&m.subject.unwrap_or_default()),
+                one_line(&when),
+                one_line(&who),
+                one_line(&m.subject.unwrap_or_default()),
                 m.id
             );
             shown += 1;
@@ -162,18 +156,18 @@ pub fn read(client: &Client, id: &str) -> Result<()> {
             .send()?,
     )?
     .json()?;
-    println!("From:    {}", clean(&m.from.map(|f| f.display()).unwrap_or_default()));
-    println!("To:      {}", clean(&joined(m.to)));
+    println!("From:    {}", one_line(&m.from.map(|f| f.display()).unwrap_or_default()));
+    println!("To:      {}", one_line(&joined(m.to)));
     let cc = joined(m.cc);
     if !cc.is_empty() {
-        println!("Cc:      {}", clean(&cc));
+        println!("Cc:      {}", one_line(&cc));
     }
     let bcc = joined(m.bcc);
     if !bcc.is_empty() {
-        println!("Bcc:     {}", clean(&bcc));
+        println!("Bcc:     {}", one_line(&bcc));
     }
-    println!("Date:    {}", clean(&m.received.unwrap_or_default().replacen('T', " ", 1)));
-    println!("Subject: {}", clean(&m.subject.unwrap_or_default()));
+    println!("Date:    {}", one_line(&m.received.unwrap_or_default().replacen('T', " ", 1)));
+    println!("Subject: {}", one_line(&m.subject.unwrap_or_default()));
     if m.has_attachments == Some(true) {
         println!("Attachments: yes (natter mail attachments {id})");
     }
@@ -262,21 +256,19 @@ pub fn reply(client: &Client, id: &str, body: &str, all: bool, attach: &[PathBuf
     Ok(())
 }
 
-// Add the attachments and send; on any failure delete the half-built draft so it does not linger.
+// Add the attachments, then send. Delete the draft only if an attachment fails: a failed send may
+// have gone through, so deleting then could remove a message that was actually sent.
 fn finish_draft(client: &Client, token: &str, draft_id: &str, attach: &[PathBuf]) -> Result<()> {
-    let result = (|| {
-        for p in attach {
-            add_attachment(client, token, draft_id, p)?;
+    for p in attach {
+        if let Err(e) = add_attachment(client, token, draft_id, p) {
+            let _ = client
+                .delete(format!("{GRAPH}/me/messages/{}", encode(draft_id)))
+                .bearer_auth(token)
+                .send();
+            return Err(e);
         }
-        send_draft(client, token, draft_id)
-    })();
-    if result.is_err() {
-        let _ = client
-            .delete(format!("{GRAPH}/me/messages/{}", encode(draft_id)))
-            .bearer_auth(token)
-            .send();
     }
-    result
+    send_draft(client, token, draft_id)
 }
 
 // The /send action takes no body, but Graph still requires a Content-Length, and reqwest sends none
@@ -287,6 +279,7 @@ fn send_draft(client: &Client, token: &str, draft_id: &str) -> Result<()> {
             .post(format!("{GRAPH}/me/messages/{}/send", encode(draft_id)))
             .bearer_auth(token)
             .header("Content-Length", "0")
+            .timeout(TRANSFER_TIMEOUT)
             .send()?,
     )?;
     Ok(())
@@ -311,8 +304,13 @@ struct AttachmentHead {
 }
 
 impl AttachmentHead {
+    // Only file attachments have a downloadable /$value; item and reference attachments 405. An
+    // unknown or absent type is treated as a file so a type Graph later adds is not silently skipped.
     fn is_file(&self) -> bool {
-        self.odata_type.as_deref() == Some("#microsoft.graph.fileAttachment")
+        !matches!(
+            self.odata_type.as_deref(),
+            Some("#microsoft.graph.itemAttachment") | Some("#microsoft.graph.referenceAttachment")
+        )
     }
 }
 
@@ -338,22 +336,24 @@ pub fn attachments(client: &Client, id: &str) -> Result<()> {
         println!(
             "{:>9}  {:28.28}  {:40.40}  {}",
             a.size.unwrap_or(0),
-            clean(&a.content_type.unwrap_or_default()),
-            clean(&a.name.unwrap_or_default()),
+            one_line(&a.content_type.unwrap_or_default()),
+            one_line(&a.name.unwrap_or_default()),
             a.id
         );
     }
     Ok(())
 }
 
-// Keep only the final path component of an attacker-named attachment, so a download cannot escape
-// the output directory; an empty, "." or ".." name falls back to a fixed stem.
+// Keep only the final path component of an attacker-named attachment, drop control characters and
+// leading dots, so a download cannot escape the output directory or write a dotfile; an empty, "."
+// or ".." name falls back to a fixed stem.
 fn safe_name(name: Option<&str>, fallback: &str) -> String {
     name.and_then(|n| Path::new(n).file_name())
         .and_then(|n| n.to_str())
-        .filter(|n| !n.is_empty() && *n != "." && *n != "..")
-        .unwrap_or(fallback)
-        .to_string()
+        .map(|n| n.chars().map(|c| if c.is_control() { '_' } else { c }).collect::<String>())
+        .map(|n| n.trim_start_matches('.').to_string())
+        .filter(|n| !n.is_empty() && n != "." && n != "..")
+        .unwrap_or_else(|| fallback.to_string())
 }
 
 fn unique_path(dir: &Path, name: &str) -> PathBuf {
@@ -389,7 +389,7 @@ pub fn download(client: &Client, id: &str, attachment: Option<&str>, out: &Path)
         }
         matched = true;
         if !a.is_file() {
-            println!("skipping non-file attachment: {}", clean(a.name.as_deref().unwrap_or(&a.id)));
+            println!("skipping non-file attachment: {}", one_line(a.name.as_deref().unwrap_or(&a.id)));
             continue;
         }
         let bytes = check(
@@ -410,9 +410,9 @@ pub fn download(client: &Client, id: &str, attachment: Option<&str>, out: &Path)
             .write(true)
             .create_new(true)
             .open(&path)
-            .with_context(|| format!("writing {}", path.display()))?;
+            .with_context(|| format!("writing {}", one_line(&path.display().to_string())))?;
         file.write_all(&bytes)?;
-        println!("{}  ({} bytes)", path.display(), bytes.len());
+        println!("{}  ({} bytes)", one_line(&path.display().to_string()), bytes.len());
     }
     if !matched {
         bail!("no matching attachment on that message");
@@ -432,11 +432,12 @@ fn add_attachment(client: &Client, token: &str, msg_id: &str, path: &Path) -> Re
         .and_then(|n| n.to_str())
         .ok_or_else(|| anyhow!("attachment path has no file name: {}", path.display()))?;
     let bytes = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-    if size < SMALL_ATTACH_LIMIT {
+    if (bytes.len() as u64) < SMALL_ATTACH_LIMIT {
         check(
             client
                 .post(format!("{GRAPH}/me/messages/{}/attachments", encode(msg_id)))
                 .bearer_auth(token)
+                .timeout(TRANSFER_TIMEOUT)
                 .json(&json!({
                     "@odata.type": "#microsoft.graph.fileAttachment",
                     "name": name,
@@ -479,23 +480,21 @@ fn upload_attachment(client: &Client, token: &str, msg_id: &str, name: &str, byt
     let mut start = 0;
     while start < total {
         let end = (start + UPLOAD_CHUNK).min(total);
-        let chunk = bytes[start..end].to_vec();
-        let len = chunk.len();
         let resp = client
             .put(&session.upload_url)
             .timeout(TRANSFER_TIMEOUT)
             .header("Content-Type", "application/octet-stream")
-            .header("Content-Length", len.to_string())
             .header("Content-Range", format!("bytes {}-{}/{}", start, end - 1, total))
-            .body(chunk)
+            .body(bytes[start..end].to_vec())
             .send()
             .map_err(reqwest::Error::without_url)?;
-        if !resp.status().is_success() {
-            let status = resp.status();
+        let status = resp.status();
+        if !status.is_success() {
             bail!("attachment upload failed {status}: {}", snippet(&resp.text().unwrap_or_default()));
         }
-        if end == total && resp.status() == reqwest::StatusCode::ACCEPTED {
-            bail!("the attachment upload did not complete");
+        // Graph answers the final chunk with 201 Created; anything else means it is not done.
+        if end == total && status != reqwest::StatusCode::CREATED {
+            bail!("the attachment upload did not complete (status {status})");
         }
         start = end;
     }
