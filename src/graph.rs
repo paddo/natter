@@ -47,7 +47,7 @@ pub fn encode(s: &str) -> String {
     urlencoding::encode(s).into_owned()
 }
 
-fn unsafe_char(c: char) -> bool {
+pub(crate) fn unsafe_char(c: char) -> bool {
     c.is_control()
         || ('\u{202a}'..='\u{202e}').contains(&c)
         || ('\u{2066}'..='\u{2069}').contains(&c)
@@ -119,12 +119,10 @@ pub fn login(client: &Client) -> Result<()> {
         if Instant::now() >= deadline {
             bail!("the device code expired; run `natter login` again");
         }
-        let tr = match token_post(client, &params) {
-            Ok(tr) => tr,
-            Err(e) => match e.downcast_ref::<reqwest::Error>() {
-                Some(re) if re.is_timeout() || re.is_connect() || re.is_request() => continue,
-                _ => return Err(e),
-            },
+        // Any error here (a transport blip or a gateway 5xx with a non-JSON body) is transient; the
+        // deadline bounds the retries.
+        let Ok(tr) = token_post(client, &params) else {
+            continue;
         };
         if let Some(rt) = tr.refresh_token {
             keyring()?.set_password(&rt)?;

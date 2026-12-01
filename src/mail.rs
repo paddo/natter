@@ -34,13 +34,18 @@ struct Recipient {
 }
 
 impl Recipient {
-    // Full form for message headers, where the whole line is shown.
+    // Full form for message headers. Angle brackets are stripped from the sender-controlled name so
+    // it cannot forge an address in front of the real one.
     fn display(&self) -> String {
         let Some(a) = &self.email_address else {
             return String::new();
         };
-        let name = a.name.as_deref().filter(|n| !n.is_empty());
-        match (name, a.address.as_deref()) {
+        let name = a
+            .name
+            .as_deref()
+            .map(|n| n.replace(['<', '>'], "").trim().to_string())
+            .filter(|n| !n.is_empty());
+        match (name.as_deref(), a.address.as_deref()) {
             (Some(n), Some(addr)) => format!("{n} <{addr}>"),
             (Some(n), None) => n.to_string(),
             (None, Some(addr)) => addr.to_string(),
@@ -94,9 +99,9 @@ pub fn list(client: &Client, folder: &str, count: u32) -> Result<()> {
             let when = m.received.unwrap_or_default().replacen('T', " ", 1);
             let who = m.from.map(|f| f.short()).unwrap_or_default();
             println!(
-                "{unread}{att} {:16.16}  {:26.26}  {:44.44}  {}",
+                "{unread}{att} {:16.16}  {:26}  {:44.44}  {}",
                 one_line(&when),
-                one_line(&who),
+                elide_head(&one_line(&who), 26),
                 one_line(&m.subject.unwrap_or_default()),
                 m.id
             );
@@ -132,6 +137,16 @@ struct MessageFull {
 #[derive(Deserialize)]
 struct Body {
     content: String,
+}
+
+// Shorten to the last `max` characters so a padded-out spoof address keeps its domain visible.
+fn elide_head(s: &str, max: usize) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    if chars.len() <= max {
+        return s.to_string();
+    }
+    let tail: String = chars[chars.len() - (max - 1)..].iter().collect();
+    format!("…{tail}")
 }
 
 fn joined(r: Option<Vec<Recipient>>) -> String {
@@ -348,12 +363,37 @@ pub fn attachments(client: &Client, id: &str) -> Result<()> {
 // leading dots, so a download cannot escape the output directory or write a dotfile; an empty, "."
 // or ".." name falls back to a fixed stem.
 fn safe_name(name: Option<&str>, fallback: &str) -> String {
-    name.and_then(|n| Path::new(n).file_name())
+    let cleaned = name
+        .and_then(|n| Path::new(n).file_name())
         .and_then(|n| n.to_str())
-        .map(|n| n.chars().map(|c| if c.is_control() { '_' } else { c }).collect::<String>())
+        .map(|n| {
+            n.chars()
+                .map(|c| if crate::graph::unsafe_char(c) { '_' } else { c })
+                .collect::<String>()
+        })
         .map(|n| n.trim_start_matches('.').to_string())
         .filter(|n| !n.is_empty() && n != "." && n != "..")
-        .unwrap_or_else(|| fallback.to_string())
+        .unwrap_or_else(|| fallback.to_string());
+    truncate_name(&cleaned, 200)
+}
+
+// A file name is capped at 255 bytes on common file systems; stay well under it and keep the
+// extension so the type is not lost.
+fn truncate_name(name: &str, max_bytes: usize) -> String {
+    if name.len() <= max_bytes {
+        return name.to_string();
+    }
+    let ext = Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| format!(".{e}"))
+        .unwrap_or_default();
+    let stem = &name[..name.len() - ext.len()];
+    let mut end = max_bytes.saturating_sub(ext.len()).min(stem.len());
+    while end > 0 && !stem.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{}", &stem[..end], ext)
 }
 
 fn unique_path(dir: &Path, name: &str) -> PathBuf {
@@ -389,7 +429,11 @@ pub fn download(client: &Client, id: &str, attachment: Option<&str>, out: &Path)
         }
         matched = true;
         if !a.is_file() {
-            println!("skipping non-file attachment: {}", one_line(a.name.as_deref().unwrap_or(&a.id)));
+            let label = one_line(a.name.as_deref().unwrap_or(&a.id));
+            if attachment.is_some() {
+                bail!("{label} is not a file attachment and cannot be downloaded");
+            }
+            println!("skipping non-file attachment: {label}");
             continue;
         }
         let bytes = check(
