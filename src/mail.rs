@@ -250,26 +250,15 @@ pub fn send(
     Ok(())
 }
 
-// A reply's comment is always placed into an HTML body, so a --plain comment is escaped and its
-// newlines turned into <br>, rather than sent as text that the client would read as markup.
-fn escape_br(s: &str) -> String {
-    let mut out = String::new();
-    for ch in s.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\n' => out.push_str("<br>"),
-            c => out.push(c),
-        }
-    }
-    out
-}
-
 pub fn reply(client: &Client, id: &str, body: &str, all: bool, attach: &[PathBuf], plain: bool) -> Result<()> {
     let token = graph_token(client)?;
-    let comment = if plain { escape_br(body) } else { to_html(body) };
+    // The reply comment is dropped into an HTML body, so a --plain comment is escaped with its
+    // newlines turned into <br> (runs of spaces still collapse, as HTML does).
+    let comment = if plain {
+        body.replace('&', "&amp;").replace('<', "&lt;").replace('\n', "<br>")
+    } else {
+        to_html(body)
+    };
     if attach.is_empty() {
         let verb = if all { "replyAll" } else { "reply" };
         check(

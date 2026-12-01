@@ -8,7 +8,7 @@ Microsoft Teams chats and Outlook mail from the command line, as yourself. No bo
 cargo install --path .
 ```
 
-macOS and Linux. Upgrading from a build that used the keychain? Run `natter login` once to store the token in the file.
+macOS and Linux. Upgrading from a build that used the keychain? Run `natter login` once to store the token in the file, then `security delete-generic-password -s natter -a refresh_token` to remove the old keychain entry.
 
 ## Use
 

@@ -1,5 +1,5 @@
 use anyhow::{anyhow, bail, Context, Result};
-use pulldown_cmark::{html, Event, Options, Parser};
+use pulldown_cmark::{html, CowStr, Event, Options, Parser};
 use reqwest::blocking::{Client, Response};
 use serde::Deserialize;
 use std::{
@@ -63,17 +63,23 @@ fn write_token(token: &str) -> Result<()> {
     fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
         .with_context(|| format!("securing {}", dir.display()))?;
     let tmp = dir.join(format!("refresh_token.{}.tmp", std::process::id()));
-    let mut f = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&tmp)
-        .with_context(|| format!("writing {}", tmp.display()))?;
-    f.write_all(token.as_bytes())
-        .with_context(|| format!("writing {}", tmp.display()))?;
-    fs::rename(&tmp, &path).with_context(|| format!("replacing {}", path.display()))?;
-    Ok(())
+    let result = (|| -> std::io::Result<()> {
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        f.write_all(token.as_bytes())?;
+        f.sync_all()?;
+        fs::rename(&tmp, &path)?;
+        Ok(())
+    })()
+    .with_context(|| format!("writing {}", path.display()));
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
 }
 
 pub fn snippet(s: &str) -> String {
@@ -121,12 +127,23 @@ pub fn only_graph(url: &str) -> Result<&str> {
 // A soft line break becomes a hard one, because a line break typed into a message is meant literally.
 pub fn to_html(md: &str) -> String {
     let parser = Parser::new_ext(md, Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES)
-        .map(|e| match e {
-            Event::SoftBreak => Event::HardBreak,
-            // pulldown emits inline/block HTML verbatim; as text it is escaped, so a literal
-            // <name> or Vec<T> in a message survives instead of being read as a tag.
-            Event::Html(t) | Event::InlineHtml(t) => Event::Text(t),
-            other => other,
+        .flat_map(|e| match e {
+            Event::SoftBreak => vec![Event::HardBreak],
+            // Inline HTML as text escapes it, so a literal <name> or Vec<T> survives as typed.
+            Event::InlineHtml(t) => vec![Event::Text(t)],
+            // A block-HTML run (a line starting with a tag) spans several lines; emit each line as
+            // escaped text with a hard break, so both the tags and the line breaks survive.
+            Event::Html(t) => {
+                let mut out: Vec<Event> = Vec::new();
+                for (i, line) in t.trim_end_matches('\n').split('\n').enumerate() {
+                    if i > 0 {
+                        out.push(Event::HardBreak);
+                    }
+                    out.push(Event::Text(CowStr::from(line.to_string())));
+                }
+                out
+            }
+            other => vec![other],
         });
     let mut out = String::new();
     html::push_html(&mut out, parser);
