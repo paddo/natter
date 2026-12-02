@@ -54,6 +54,8 @@ Each redeem rotates the refresh token, so the sign-in lasts until the refresh to
 
 - The Graph endpoints are documented and supported. The FOCI auth bridge relies on undocumented first-party client behaviour, which Microsoft can change or close at any time.
 - This acts as you, with your own credentials, on your own account. It is not a way around another tenant's policy, and it does not grant access you do not already have in the Teams and Outlook clients.
+- The Graph token carries `Files.ReadWrite.All`, so it reaches all your OneDrive and SharePoint files, not only Teams and mail. A tenant that restricts any requested scope breaks the commands that need it.
+- The refresh token in `~/.config/natter/refresh_token` is a bearer credential; anyone who reads it can act as you until it expires or is revoked. A redeem issues a new refresh token but does not revoke the old one, so revoke a leaked sign-in from your account's security settings.
 
 ## License
 

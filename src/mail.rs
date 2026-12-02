@@ -407,21 +407,25 @@ fn truncate_name(name: &str, max_bytes: usize) -> String {
     format!("{}{}", &stem[..end], ext)
 }
 
-pub fn unique_path(dir: &Path, name: &str) -> PathBuf {
-    let candidate = dir.join(name);
-    if !candidate.exists() {
-        return candidate;
-    }
+// Creates the file exclusively, so a clash cannot overwrite; a taken name gets a numbered copy, and
+// the loop retries past a name another writer claimed between the check and the create.
+pub fn create_unique(dir: &Path, name: &str) -> Result<(PathBuf, fs::File)> {
     let stem = Path::new(name).file_stem().and_then(|s| s.to_str()).unwrap_or(name);
     let ext = Path::new(name).extension().and_then(|s| s.to_str());
-    for i in 1.. {
-        let cand = match ext {
-            Some(e) => format!("{stem} ({i}).{e}"),
-            None => format!("{stem} ({i})"),
+    for i in 0.. {
+        let candidate = match (i, ext) {
+            (0, _) => dir.join(name),
+            (_, Some(e)) => dir.join(format!("{stem} ({i}).{e}")),
+            (_, None) => dir.join(format!("{stem} ({i})")),
         };
-        let p = dir.join(cand);
-        if !p.exists() {
-            return p;
+        match OpenOptions::new().write(true).create_new(true).open(&candidate) {
+            Ok(file) => return Ok((candidate, file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                return Err(e).with_context(|| {
+                    format!("writing {}", one_line(&candidate.display().to_string()))
+                })
+            }
         }
     }
     unreachable!()
@@ -460,12 +464,7 @@ pub fn download(client: &Client, id: &str, attachment: Option<&str>, out: &Path)
         )?
         .bytes()?;
         let name = safe_name(a.name.as_deref(), &format!("attachment-{n}"));
-        let path = unique_path(out, &name);
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .with_context(|| format!("writing {}", one_line(&path.display().to_string())))?;
+        let (path, mut file) = create_unique(out, &name)?;
         file.write_all(&bytes)?;
         println!("{}  ({} bytes)", one_line(&path.display().to_string()), bytes.len());
     }

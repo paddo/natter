@@ -6,7 +6,7 @@ use reqwest::{
 };
 use serde::Deserialize;
 use std::{
-    fs::{self, OpenOptions},
+    fs,
     io::{self, Write},
     path::Path,
     time::Duration,
@@ -14,7 +14,7 @@ use std::{
 
 use crate::chat::resolve_chat;
 use crate::graph::{check, clean, encode, graph_token, one_line, only_graph, GRAPH};
-use crate::mail::{safe_name, unique_path};
+use crate::mail::{create_unique, safe_name};
 
 // Graph's largest page of chat messages.
 const PAGE: u32 = 50;
@@ -126,9 +126,6 @@ fn fetch_messages(client: &Client, token: &str, chat_id: &str, count: u32) -> Re
     let mut all = Vec::new();
     loop {
         let page: MessagePage = check(client.get(&url).bearer_auth(token).send()?)?.json()?;
-        if page.value.is_empty() {
-            return Ok(all);
-        }
         all.extend(page.value);
         if all.len() >= count as usize {
             all.truncate(count as usize);
@@ -327,6 +324,11 @@ pub fn html_to_text(html: &str) -> String {
             continue;
         }
         if let Some(stripped) = rest.strip_prefix('<') {
+            if !stripped.starts_with(|c: char| c.is_ascii_alphabetic() || c == '/' || c == '!') {
+                push_text(&mut out, "<", pre > 0, quote);
+                rest = stripped;
+                continue;
+            }
             let Some(end) = tag_end(stripped) else {
                 push_text(&mut out, &decode_entities(rest), pre > 0, quote);
                 break;
@@ -611,45 +613,55 @@ pub fn download(client: &Client, chat: &str, message_id: &str, out: &Path) -> Re
         );
     }
     fs::create_dir_all(out).with_context(|| format!("creating {}", out.display()))?;
+    let mut failures = Vec::new();
     for (n, a) in files.iter().enumerate() {
         let name = safe_name(a.name.as_deref(), &format!("file-{}", n + 1));
-        let url = a
-            .content_url
-            .as_deref()
-            .ok_or_else(|| anyhow!("{} has no address", one_line(&name)))?;
-        let resp = shared_file(client, &token, url)?;
-        save(out, &name, resp)?;
+        let result = (|| -> Result<()> {
+            let url = a
+                .content_url
+                .as_deref()
+                .ok_or_else(|| anyhow!("{} has no address", one_line(&name)))?;
+            save(out, &name, shared_file(client, &token, url)?)
+        })();
+        if let Err(e) = result {
+            failures.push(one_line(&format!("{e:#}")));
+        }
     }
     for (n, id) in images.iter().enumerate() {
-        let resp = check(
-            client
-                .get(format!(
-                    "{message_url}/hostedContents/{}/$value",
-                    encode(id)
-                ))
-                .bearer_auth(&token)
-                .timeout(TRANSFER_TIMEOUT)
-                .send()?,
-        )?;
-        let ext = match resp
-            .headers()
-            .get(CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-        {
-            Some(t) if t.starts_with("image/png") => "png",
-            Some(t) if t.starts_with("image/jpeg") => "jpg",
-            Some(t) if t.starts_with("image/gif") => "gif",
-            _ => "bin",
-        };
-        save(
-            out,
-            &format!(
-                "image-{}-{}.{ext}",
-                safe_name(Some(message_id), "message"),
-                n + 1
-            ),
-            resp,
-        )?;
+        let result = (|| -> Result<()> {
+            let resp = check(
+                client
+                    .get(format!("{message_url}/hostedContents/{}/$value", encode(id)))
+                    .bearer_auth(&token)
+                    .timeout(TRANSFER_TIMEOUT)
+                    .send()?,
+            )?;
+            let ext = match resp
+                .headers()
+                .get(CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+            {
+                Some(t) if t.starts_with("image/png") => "png",
+                Some(t) if t.starts_with("image/jpeg") => "jpg",
+                Some(t) if t.starts_with("image/gif") => "gif",
+                _ => "bin",
+            };
+            save(
+                out,
+                &format!("image-{}-{}.{ext}", safe_name(Some(message_id), "message"), n + 1),
+                resp,
+            )
+        })();
+        if let Err(e) = result {
+            failures.push(one_line(&format!("{e:#}")));
+        }
+    }
+    if !failures.is_empty() {
+        bail!(
+            "{} item(s) could not be downloaded:\n{}",
+            failures.len(),
+            failures.join("\n")
+        );
     }
     Ok(())
 }
@@ -665,7 +677,8 @@ fn shared_file(client: &Client, token: &str, url: &str) -> Result<Response> {
         ))
         .bearer_auth(token)
         .timeout(TRANSFER_TIMEOUT)
-        .send()?;
+        .send()
+        .map_err(reqwest::Error::without_url)?;
     if !resp.status().is_redirection() {
         return check(resp);
     }
@@ -691,13 +704,8 @@ fn shared_file(client: &Client, token: &str, url: &str) -> Result<Response> {
 
 // Streams to a new file and removes it if the transfer fails, so no partial file is left.
 fn save(dir: &Path, name: &str, mut resp: Response) -> Result<()> {
-    let path = unique_path(dir, name);
+    let (path, mut file) = create_unique(dir, name)?;
     let shown = one_line(&path.display().to_string());
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&path)
-        .with_context(|| format!("writing {shown}"))?;
     match io::copy(&mut resp, &mut file) {
         Ok(bytes) => {
             println!("{shown}  ({bytes} bytes)");
@@ -786,6 +794,12 @@ mod tests {
         assert_eq!(html_to_text("<p>tail <b"), "tail <b");
         assert_eq!(html_to_text(""), "");
         assert_eq!(html_to_text("<p>é 中文 &#128512;</p>"), "é 中文 😀");
+    }
+
+    #[test]
+    fn bare_angle_brackets_survive_as_text() {
+        assert_eq!(html_to_text("a < b > c"), "a < b > c");
+        assert_eq!(html_to_text("<p>x < y</p>"), "x < y");
     }
 
     #[test]

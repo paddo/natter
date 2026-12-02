@@ -8,12 +8,17 @@ use std::{
 };
 
 use crate::graph::{
-    check, encode, graph_token, one_line, only_graph, plain_to_html, to_html, GRAPH,
+    check, encode, graph_token, one_line, only_graph, plain_to_html, snippet, to_html, GRAPH,
 };
 
 // The folder the Teams client uploads chat attachments to; Teams lists the chat's files from it.
 const CHAT_FILES: &str = "Microsoft Teams Chat Files";
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(300);
+// A single PUT uploads a drive file up to 250 MB; a larger file needs an upload session.
+const SIMPLE_UPLOAD_MAX: usize = 250_000_000;
+// Upload-session fragments must be a multiple of 320 KiB; 5 MiB is 16 of them.
+const DRIVE_CHUNK: usize = 5 * 1024 * 1024;
+const UNNAMED: &str = "(unknown)";
 
 #[derive(Deserialize)]
 struct ChatPage {
@@ -51,7 +56,14 @@ impl Chat {
             names.sort();
             names
         };
-        let members = sorted(self.members.iter().filter_map(|m| m.display_name.as_ref()).map(|n| n.to_lowercase()).collect());
+        // A member with no display name joins as UNNAMED, so an incomplete member list cannot match
+        // a name exactly and hide a recipient.
+        let members = sorted(
+            self.members
+                .iter()
+                .map(|m| m.display_name.clone().unwrap_or_else(|| UNNAMED.into()).to_lowercase())
+                .collect(),
+        );
         let wanted = sorted(needle_lower.split(',').map(|n| n.trim().to_string()).collect());
         members == wanted
     }
@@ -60,7 +72,7 @@ impl Chat {
         self.topic.clone().unwrap_or_else(|| {
             self.members
                 .iter()
-                .filter_map(|m| m.display_name.clone())
+                .map(|m| m.display_name.clone().unwrap_or_else(|| UNNAMED.into()))
                 .collect::<Vec<_>>()
                 .join(", ")
         })
@@ -94,6 +106,28 @@ struct Uploaded {
 }
 
 #[derive(Deserialize)]
+struct UploadSession {
+    #[serde(rename = "uploadUrl")]
+    upload_url: String,
+}
+
+#[derive(Deserialize)]
+struct InviteResponse {
+    #[serde(default)]
+    value: Vec<InvitePermission>,
+}
+
+#[derive(Deserialize)]
+struct InvitePermission {
+    error: Option<InviteError>,
+}
+
+#[derive(Deserialize)]
+struct InviteError {
+    message: Option<String>,
+}
+
+#[derive(Deserialize)]
 struct DriveItem {
     id: String,
     name: String,
@@ -107,6 +141,8 @@ struct DriveItem {
 #[derive(Deserialize)]
 struct MemberPage {
     value: Vec<ChatMember>,
+    #[serde(rename = "@odata.nextLink")]
+    next: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -117,20 +153,21 @@ struct ChatMember {
 }
 
 #[derive(Deserialize)]
-struct Claims {
-    oid: String,
+struct Me {
+    id: String,
 }
 
-// The signed-in user's object id, read from the Graph access token. The token came straight from
-// Entra over TLS, so its payload is trusted without verifying the signature.
-fn my_id(token: &str) -> Result<String> {
-    use base64::Engine;
-    let payload = token
-        .split('.')
-        .nth(1)
-        .ok_or_else(|| anyhow!("the access token is not a JWT"))?;
-    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(payload)?;
-    Ok(serde_json::from_slice::<Claims>(&bytes)?.oid)
+// The signed-in user's id, so a share skips the sender. Read from Graph, not parsed out of the
+// access token, which Graph does not promise to issue as a readable JWT.
+fn my_id(client: &Client, token: &str) -> Result<String> {
+    let me: Me = check(
+        client
+            .get(format!("{GRAPH}/me?$select=id"))
+            .bearer_auth(token)
+            .send()?,
+    )?
+    .json()?;
+    Ok(me.id)
 }
 
 pub fn send(
@@ -142,29 +179,33 @@ pub fn send(
 ) -> Result<()> {
     let token = graph_token(client)?;
     let id = resolve_chat(client, &token, chat)?;
-    let payload = if attach.is_empty() {
+    if attach.is_empty() {
         let body = if plain {
             serde_json::json!({ "contentType": "text", "content": message })
         } else {
             serde_json::json!({ "contentType": "html", "content": to_html(message) })
         };
-        serde_json::json!({ "body": body })
+        return post(client, &token, &id, serde_json::json!({ "body": body }), &[]);
+    }
+    let mut html = if plain {
+        plain_to_html(message)
     } else {
-        let mut html = if plain {
-            plain_to_html(message)
-        } else {
-            to_html(message)
-        };
-        // Read every file before uploading any, so a bad path cannot leave earlier files shared
-        // with no message to point at them.
-        let files = attach
-            .iter()
-            .map(|p| read_file(p))
-            .collect::<Result<Vec<_>>>()?;
-        let recipients = other_members(client, &token, &id)?;
-        let mut attachments = Vec::new();
+        to_html(message)
+    };
+    // Read every file before uploading any, so a bad path fails before anything is shared.
+    let files = attach
+        .iter()
+        .map(|p| read_file(p))
+        .collect::<Result<Vec<_>>>()?;
+    let recipients = other_members(client, &token, &id)?;
+    let mut uploaded = Vec::new();
+    let mut attachments = Vec::new();
+    // Any failure here means no message is posted, so remove the files already uploaded.
+    let built = (|| -> Result<()> {
         for (name, bytes) in files {
-            let item = upload(client, &token, &name, bytes)?;
+            let item_id = put_file(client, &token, &name, bytes)?;
+            uploaded.push((item_id.clone(), name.clone()));
+            let item = get_item(client, &token, &item_id)?;
             let att_id = attachment_id(&item.e_tag)
                 .ok_or_else(|| anyhow!("unexpected eTag {:?} on {}", item.e_tag, item.name))?;
             share(client, &token, &item.id, &recipients)?;
@@ -176,24 +217,90 @@ pub fn send(
                 "name": item.name,
             }));
         }
-        serde_json::json!({
-            "body": { "contentType": "html", "content": html },
-            "attachments": attachments,
-        })
-    };
-    post(client, &token, &id, payload)
+        Ok(())
+    })();
+    if let Err(e) = built {
+        return Err(with_remaining(e, remove_uploaded(client, &token, &uploaded)));
+    }
+    let payload = serde_json::json!({
+        "body": { "contentType": "html", "content": html },
+        "attachments": attachments,
+    });
+    post(client, &token, &id, payload, &uploaded)
 }
 
-fn post(client: &Client, token: &str, chat_id: &str, payload: serde_json::Value) -> Result<()> {
+// On a definite rejection (a 4xx) the uploaded files are removed, since no message points at them.
+// On a 5xx or a transport error the send outcome is unknown, so the files are kept and named.
+fn post(
+    client: &Client,
+    token: &str,
+    chat_id: &str,
+    payload: serde_json::Value,
+    uploaded: &[(String, String)],
+) -> Result<()> {
+    let sent = client
+        .post(format!("{GRAPH}/chats/{}/messages", encode(chat_id)))
+        .bearer_auth(token)
+        .json(&payload)
+        .send();
+    match sent {
+        Ok(resp) if resp.status().is_success() => {
+            println!("Sent.");
+            Ok(())
+        }
+        Ok(resp) => {
+            let status = resp.status();
+            let body = one_line(&snippet(&resp.text().unwrap_or_default()));
+            let e = anyhow!("Graph returned {status}: {body}");
+            if status.is_client_error() {
+                Err(with_remaining(e, remove_uploaded(client, token, uploaded)))
+            } else {
+                Err(kept(e, uploaded))
+            }
+        }
+        Err(err) => Err(kept(
+            anyhow!("posting the message failed: {}", one_line(&err.without_url().to_string())),
+            uploaded,
+        )),
+    }
+}
+
+fn remove_uploaded(client: &Client, token: &str, items: &[(String, String)]) -> Vec<String> {
+    items
+        .iter()
+        .filter(|(id, _)| delete_item(client, token, id).is_err())
+        .map(|(_, name)| name.clone())
+        .collect()
+}
+
+fn delete_item(client: &Client, token: &str, id: &str) -> Result<()> {
     check(
         client
-            .post(format!("{GRAPH}/chats/{}/messages", encode(chat_id)))
+            .delete(format!("{GRAPH}/me/drive/items/{}", encode(id)))
             .bearer_auth(token)
-            .json(&payload)
             .send()?,
     )?;
-    println!("Sent.");
     Ok(())
+}
+
+fn with_remaining(e: anyhow::Error, remaining: Vec<String>) -> anyhow::Error {
+    if remaining.is_empty() {
+        e
+    } else {
+        anyhow!(
+            "{e}\nthese uploaded file(s) could not be removed from your OneDrive '{CHAT_FILES}' folder; delete them there: {}",
+            remaining.join(", ")
+        )
+    }
+}
+
+fn kept(e: anyhow::Error, items: &[(String, String)]) -> anyhow::Error {
+    if items.is_empty() {
+        e
+    } else {
+        let names: Vec<&str> = items.iter().map(|(_, n)| n.as_str()).collect();
+        anyhow!("{e}\nthese uploaded file(s) were kept in your OneDrive '{CHAT_FILES}' folder because the send outcome is unknown: {}", names.join(", "))
+    }
 }
 
 // Uploads keep their name; a clash in the folder gets a numbered name rather than overwriting an
@@ -207,27 +314,81 @@ fn read_file(path: &Path) -> Result<(String, Vec<u8>)> {
     Ok((name.to_string(), bytes))
 }
 
-fn upload(client: &Client, token: &str, name: &str, bytes: Vec<u8>) -> Result<DriveItem> {
-    let url = format!(
-        "{GRAPH}/me/drive/root:/{}/{}:/content?@microsoft.graph.conflictBehavior=rename",
-        encode(CHAT_FILES),
-        encode(name)
-    );
-    let uploaded: Uploaded = check(
+fn put_file(client: &Client, token: &str, name: &str, bytes: Vec<u8>) -> Result<String> {
+    if bytes.len() <= SIMPLE_UPLOAD_MAX {
+        let url = format!(
+            "{GRAPH}/me/drive/root:/{}/{}:/content?@microsoft.graph.conflictBehavior=rename",
+            encode(CHAT_FILES),
+            encode(name)
+        );
+        let uploaded: Uploaded = check(
+            client
+                .put(url)
+                .bearer_auth(token)
+                .timeout(UPLOAD_TIMEOUT)
+                .body(bytes)
+                .send()?,
+        )?
+        .json()?;
+        Ok(uploaded.id)
+    } else {
+        upload_session(client, token, name, &bytes)
+    }
+}
+
+// The upload session takes the file in fragments; the final fragment's response carries the created
+// drive item. The session URL authorises on its own, so no bearer is attached.
+fn upload_session(client: &Client, token: &str, name: &str, bytes: &[u8]) -> Result<String> {
+    let session: UploadSession = check(
         client
-            .put(url)
+            .post(format!(
+                "{GRAPH}/me/drive/root:/{}/{}:/createUploadSession",
+                encode(CHAT_FILES),
+                encode(name)
+            ))
             .bearer_auth(token)
-            .timeout(UPLOAD_TIMEOUT)
-            .body(bytes)
+            .json(&serde_json::json!({
+                "item": { "@microsoft.graph.conflictBehavior": "rename" }
+            }))
             .send()?,
     )?
     .json()?;
-    // The upload response leaves out webDavUrl, so read the item back for it.
+    if !session.upload_url.starts_with("https://") {
+        bail!("refusing a non-https upload url");
+    }
+    let total = bytes.len();
+    let mut start = 0;
+    loop {
+        let end = (start + DRIVE_CHUNK).min(total);
+        let resp = client
+            .put(&session.upload_url)
+            .timeout(UPLOAD_TIMEOUT)
+            .header("Content-Range", format!("bytes {}-{}/{}", start, end - 1, total))
+            .body(bytes[start..end].to_vec())
+            .send()
+            .map_err(reqwest::Error::without_url)?;
+        if !resp.status().is_success() {
+            bail!(
+                "the attachment upload failed {}: {}",
+                resp.status(),
+                one_line(&snippet(&resp.text().unwrap_or_default()))
+            );
+        }
+        start = end;
+        if start >= total {
+            let item: Uploaded = resp.json()?;
+            return Ok(item.id);
+        }
+    }
+}
+
+// The upload response leaves out webDavUrl, so read the item back for it and its eTag.
+fn get_item(client: &Client, token: &str, id: &str) -> Result<DriveItem> {
     Ok(check(
         client
             .get(format!(
                 "{GRAPH}/me/drive/items/{}?$select=id,name,webDavUrl,eTag",
-                encode(&uploaded.id)
+                encode(id)
             ))
             .bearer_auth(token)
             .send()?,
@@ -237,15 +398,18 @@ fn upload(client: &Client, token: &str, name: &str, bytes: Vec<u8>) -> Result<Dr
 
 // A member is named by email, or by object id when the chat holds no email for them (some guests).
 fn other_members(client: &Client, token: &str, chat_id: &str) -> Result<Vec<serde_json::Value>> {
-    let me = my_id(token)?;
-    let page: MemberPage = check(
-        client
-            .get(format!("{GRAPH}/chats/{}/members", encode(chat_id)))
-            .bearer_auth(token)
-            .send()?,
-    )?
-    .json()?;
-    page.value
+    let me = my_id(client, token)?;
+    let mut url = format!("{GRAPH}/chats/{}/members", encode(chat_id));
+    let mut members = Vec::new();
+    loop {
+        let page: MemberPage = check(client.get(&url).bearer_auth(token).send()?)?.json()?;
+        members.extend(page.value);
+        match page.next {
+            Some(n) => url = only_graph(&n)?.to_string(),
+            None => break,
+        }
+    }
+    members
         .into_iter()
         .filter(|m| m.user_id.as_deref() != Some(me.as_str()))
         .map(|m| match (m.email.filter(|e| !e.is_empty()), m.user_id) {
@@ -261,7 +425,8 @@ fn share(client: &Client, token: &str, item_id: &str, recipients: &[serde_json::
     if recipients.is_empty() {
         return Ok(());
     }
-    check(
+    // Graph can grant some recipients and fail others, returning 207 with a per-recipient error.
+    let resp: InviteResponse = check(
         client
             .post(format!("{GRAPH}/me/drive/items/{}/invite", encode(item_id)))
             .bearer_auth(token)
@@ -272,8 +437,25 @@ fn share(client: &Client, token: &str, item_id: &str, recipients: &[serde_json::
                 "roles": ["read"],
             }))
             .send()?,
-    )?;
+    )?
+    .json()?;
+    let errors = invite_errors(&resp);
+    if !errors.is_empty() {
+        bail!(
+            "sharing the file failed for {} recipient(s): {}",
+            errors.len(),
+            errors.join("; ")
+        );
+    }
     Ok(())
+}
+
+fn invite_errors(resp: &InviteResponse) -> Vec<String> {
+    resp.value
+        .iter()
+        .filter_map(|p| p.error.as_ref())
+        .map(|e| e.message.clone().unwrap_or_else(|| "unknown error".into()))
+        .collect()
 }
 
 // Teams identifies a reference attachment by the file's GUID, which the drive item carries in its
@@ -284,7 +466,18 @@ fn attachment_id(e_tag: &str) -> Option<String> {
         .split(',')
         .next()?
         .trim_matches(|c| c == '{' || c == '}');
-    (guid.len() == 36).then(|| guid.to_string())
+    is_guid(guid).then(|| guid.to_string())
+}
+
+fn is_guid(s: &str) -> bool {
+    s.len() == 36
+        && s.char_indices().all(|(i, c)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                c == '-'
+            } else {
+                c.is_ascii_hexdigit()
+            }
+        })
 }
 
 // A Graph chat id is 19:...@... (@thread.v2 for groups, @unq.gbl.spaces for one-on-one); anything
@@ -329,13 +522,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn my_id_reads_oid_claim() {
-        use base64::Engine;
-        let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(r#"{"oid":"abc-123"}"#);
-        assert_eq!(my_id(&format!("h.{payload}.s")).unwrap(), "abc-123");
-    }
-
     fn chat(id: &str, topic: &str) -> Chat {
         Chat { id: id.into(), chat_type: "group".into(), topic: Some(topic.into()), members: vec![] }
     }
@@ -370,5 +556,34 @@ mod tests {
     fn attachment_id_rejects_other_shapes() {
         assert_eq!(attachment_id("\"abc,1\""), None);
         assert_eq!(attachment_id(""), None);
+    }
+
+    #[test]
+    fn is_guid_rejects_non_hex() {
+        assert!(!is_guid(&"z".repeat(36)));
+        assert!(is_guid("0F4D2C1A-1B2C-4D5E-8F90-A1B2C3D4E5F6"));
+    }
+
+    #[test]
+    fn unnamed_member_blocks_an_exact_match() {
+        let chat = Chat {
+            id: "x".into(),
+            chat_type: "group".into(),
+            topic: None,
+            members: vec![
+                Member { display_name: Some("Ada Lovelace".into()) },
+                Member { display_name: None },
+            ],
+        };
+        assert!(!chat.is_named("ada lovelace"));
+    }
+
+    #[test]
+    fn invite_errors_collects_failed_recipients() {
+        let resp: InviteResponse = serde_json::from_str(
+            r#"{"value":[{"roles":["read"]},{"error":{"code":"notAllowed","message":"blocked"}}]}"#,
+        )
+        .unwrap();
+        assert_eq!(invite_errors(&resp), vec!["blocked".to_string()]);
     }
 }

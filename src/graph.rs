@@ -98,6 +98,8 @@ pub fn encode(s: &str) -> String {
 
 pub(crate) fn unsafe_char(c: char) -> bool {
     c.is_control()
+        || c == '\u{2028}'
+        || c == '\u{2029}'
         || ('\u{202a}'..='\u{202e}').contains(&c)
         || ('\u{2066}'..='\u{2069}').contains(&c)
 }
@@ -288,6 +290,11 @@ mod tests {
     #[test]
     fn plain_to_html_escapes_and_breaks() {
         assert_eq!(plain_to_html("a & <b>\nc"), "a &amp; &lt;b><br>c");
+    }
+
+    #[test]
+    fn one_line_drops_line_and_paragraph_separators() {
+        assert_eq!(one_line("a\u{2028}b\u{2029}c"), "abc");
     }
 
     #[test]
