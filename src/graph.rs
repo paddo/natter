@@ -131,17 +131,12 @@ pub fn to_html(md: &str) -> String {
             Event::SoftBreak => vec![Event::HardBreak],
             // Inline HTML as text escapes it, so a literal <name> or Vec<T> survives as typed.
             Event::InlineHtml(t) => vec![Event::Text(t)],
-            // A block-HTML run (a line starting with a tag) spans several lines; emit each line as
-            // escaped text with a hard break, so both the tags and the line breaks survive.
+            // The parser emits a block-HTML run one Event::Html per line; keep the line as escaped
+            // text and the break that ends it, so the tags and the line breaks both survive.
             Event::Html(t) => {
-                // The parser emits a block-HTML run one line per event, so add the break per event.
-                let mut out: Vec<Event> = Vec::new();
-                for line in t.trim_end_matches('\n').split('\n') {
-                    out.push(Event::Text(CowStr::from(line.to_string())));
+                let mut out = vec![Event::Text(CowStr::from(t.trim_end_matches('\n').to_string()))];
+                if t.ends_with('\n') {
                     out.push(Event::HardBreak);
-                }
-                if !t.ends_with('\n') {
-                    out.pop();
                 }
                 out
             }
