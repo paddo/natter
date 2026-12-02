@@ -1,10 +1,13 @@
 use anyhow::{anyhow, bail, Context, Result};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use reqwest::{blocking::Client, header::LOCATION, StatusCode};
+use reqwest::{
+    blocking::{Client, Response},
+    header::{CONTENT_TYPE, LOCATION},
+};
 use serde::Deserialize;
 use std::{
     fs::{self, OpenOptions},
-    io::Write,
+    io::{self, Write},
     path::Path,
     time::Duration,
 };
@@ -33,7 +36,7 @@ struct Message {
     edited: Option<String>,
     #[serde(rename = "deletedDateTime")]
     deleted: Option<String>,
-    from: Option<From>,
+    from: Option<Sender>,
     body: Option<Body>,
     #[serde(default)]
     attachments: Vec<Attachment>,
@@ -42,7 +45,7 @@ struct Message {
 }
 
 #[derive(Deserialize)]
-struct From {
+struct Sender {
     user: Option<Identity>,
     application: Option<Identity>,
 }
@@ -55,7 +58,15 @@ struct Identity {
 
 #[derive(Deserialize)]
 struct Body {
+    #[serde(rename = "contentType")]
+    content_type: Option<String>,
     content: Option<String>,
+}
+
+impl Body {
+    fn is_html(&self) -> bool {
+        self.content_type.as_deref() != Some("text")
+    }
 }
 
 #[derive(Deserialize)]
@@ -80,7 +91,7 @@ struct Quote {
     #[serde(rename = "messagePreview")]
     preview: Option<String>,
     #[serde(rename = "messageSender")]
-    sender: Option<From>,
+    sender: Option<Sender>,
 }
 
 impl Message {
@@ -99,12 +110,10 @@ impl Message {
     }
 
     fn images(&self) -> Vec<String> {
-        hosted_images(
-            self.body
-                .as_ref()
-                .and_then(|b| b.content.as_deref())
-                .unwrap_or(""),
-        )
+        match &self.body {
+            Some(b) if b.is_html() => hosted_images(b.content.as_deref().unwrap_or("")),
+            _ => Vec::new(),
+        }
     }
 }
 
@@ -117,6 +126,9 @@ fn fetch_messages(client: &Client, token: &str, chat_id: &str, count: u32) -> Re
     let mut all = Vec::new();
     loop {
         let page: MessagePage = check(client.get(&url).bearer_auth(token).send()?)?.json()?;
+        if page.value.is_empty() {
+            return Ok(all);
+        }
         all.extend(page.value);
         if all.len() >= count as usize {
             all.truncate(count as usize);
@@ -134,8 +146,13 @@ pub fn read(client: &Client, chat: &str, count: u32) -> Result<()> {
     let id = resolve_chat(client, &token, chat)?;
     let mut messages = fetch_messages(client, &token, &id, count)?;
     messages.reverse();
+    let mut stdout = io::stdout().lock();
     for m in &messages {
-        print!("{}", render(m));
+        match stdout.write_all(render(m).as_bytes()) {
+            // A reader such as `head` that stops early is not an error.
+            Err(e) if e.kind() == io::ErrorKind::BrokenPipe => return Ok(()),
+            other => other?,
+        }
     }
     Ok(())
 }
@@ -192,12 +209,11 @@ fn render(m: &Message) -> String {
             None => out.push_str(&format!("  > [{label}message]\n")),
         }
     }
-    let text = html_to_text(
-        m.body
-            .as_ref()
-            .and_then(|b| b.content.as_deref())
-            .unwrap_or(""),
-    );
+    let text = match &m.body {
+        Some(b) if b.is_html() => html_to_text(b.content.as_deref().unwrap_or("")),
+        Some(b) => b.content.clone().unwrap_or_default(),
+        None => String::new(),
+    };
     for line in clean(&text).lines() {
         out.push_str(&format!("  {line}\n"));
     }
@@ -223,7 +239,6 @@ fn render(m: &Message) -> String {
     out
 }
 
-// "#microsoft.graph.callEndedEventMessageDetail" reads as "call ended".
 fn event_name(odata_type: &str) -> String {
     let core = odata_type
         .trim_start_matches("#microsoft.graph.")
@@ -238,25 +253,58 @@ fn event_name(odata_type: &str) -> String {
     one_line(&words)
 }
 
-// Inline images are hosted contents whose Graph URL the body's <img src> carries.
+// A pasted image is a hosted content the body's <img src> points at. Only its id is taken: the URL is
+// rebuilt for this chat and message, so a sender cannot point the token at another Graph path.
 fn hosted_images(html: &str) -> Vec<String> {
-    let mut urls = Vec::new();
+    let mut ids = Vec::new();
     let mut rest = html;
-    while let Some(i) = rest.find("src=\"") {
-        rest = &rest[i + 5..];
-        let Some(end) = rest.find('"') else { break };
-        let url = decode_entities(&rest[..end]);
-        if url.starts_with(GRAPH) && url.contains("/hostedContents/") {
-            urls.push(url);
-        }
+    while let Some(i) = rest.find('<') {
+        rest = &rest[i + 1..];
+        let end = tag_end(rest).unwrap_or(rest.len());
+        let tag = &rest[..end];
         rest = &rest[end..];
+        if !tag.get(..3).is_some_and(|t| t.eq_ignore_ascii_case("img")) {
+            continue;
+        }
+        let Some(src) = attr(tag, "src") else {
+            continue;
+        };
+        let Some(after) = src
+            .strip_prefix(GRAPH)
+            .and_then(|p| p.split_once("/hostedContents/"))
+        else {
+            continue;
+        };
+        let Some(id) = after.1.strip_suffix("/$value") else {
+            continue;
+        };
+        if after.0.starts_with("/chats/")
+            && !id.is_empty()
+            && id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "+/=_-".contains(c))
+            && !ids.contains(&id.to_string())
+        {
+            ids.push(id.to_string());
+        }
     }
-    urls
+    ids
 }
 
-// Teams sends message bodies as HTML. Blocks and <br> become line breaks, list items get a dash, an
-// image shows as [image], a link keeps its address, and <attachment> markers are dropped because
-// the attachments are listed after the text.
+// The tag's closing '>', skipping any inside quoted attribute values.
+fn tag_end(s: &str) -> Option<usize> {
+    let mut quote = None;
+    for (i, c) in s.char_indices() {
+        match (quote, c) {
+            (None, '"' | '\'') => quote = Some(c),
+            (Some(q), c) if c == q => quote = None,
+            (None, '>') => return Some(i),
+            _ => {}
+        }
+    }
+    None
+}
+
 pub fn html_to_text(html: &str) -> String {
     let mut out = String::new();
     let mut href: Vec<Option<String>> = Vec::new();
@@ -266,7 +314,7 @@ pub fn html_to_text(html: &str) -> String {
     let mut rest = html;
     while !rest.is_empty() {
         if let Some(stripped) = rest.strip_prefix('<') {
-            let Some(end) = stripped.find('>') else {
+            let Some(end) = tag_end(stripped) else {
                 push_text(&mut out, &decode_entities(rest), pre > 0, quote);
                 break;
             };
@@ -310,7 +358,9 @@ pub fn html_to_text(html: &str) -> String {
                     block(&mut out, quote);
                 }
                 ("img" | "emoji", false) => {
-                    let alt = attr(tag, "alt").filter(|a| !a.is_empty() && a != "image");
+                    let alt = attr(tag, "alt")
+                        .map(|a| one_line(&a))
+                        .filter(|a| !a.is_empty() && a != "image");
                     match (name.as_str(), alt) {
                         ("emoji", Some(a)) => out.push_str(&a),
                         (_, Some(a)) => out.push_str(&format!("[image: {a}]")),
@@ -318,12 +368,12 @@ pub fn html_to_text(html: &str) -> String {
                     }
                 }
                 ("a", false) => {
-                    href.push(attr(tag, "href"));
+                    href.push(attr(tag, "href").map(|h| one_line(&h)));
                     link_text.push(out.len());
                 }
                 ("a", true) => {
                     if let (Some(Some(url)), Some(start)) = (href.pop(), link_text.pop()) {
-                        let shown = out[start.min(out.len())..].trim().to_string();
+                        let shown = out.get(start..).unwrap_or("").trim().to_string();
                         if (url.starts_with("http://") || url.starts_with("https://"))
                             && shown != url
                         {
@@ -368,68 +418,93 @@ fn push_text(out: &mut String, text: &str, pre: bool, quote: usize) {
 
 fn newline(out: &mut String, quote: usize) {
     out.push('\n');
-    out.push_str(&"> ".repeat(quote));
+    out.push_str(&quote_prefix(quote));
 }
 
 fn block(out: &mut String, quote: usize) {
-    let prefix = "> ".repeat(quote);
     let line_start = out.rfind('\n').map_or(0, |i| i + 1);
-    if out[line_start..]
-        .trim()
-        .trim_start_matches('>')
-        .trim()
-        .is_empty()
-    {
+    let line = &out[line_start..];
+    if line.trim_start_matches("> ") == "- " {
+        return;
+    }
+    if blank(line) {
         out.truncate(line_start);
-        out.push_str(&prefix);
+        out.push_str(&quote_prefix(quote));
     } else {
         newline(out, quote);
     }
 }
 
-// Trim each line's end and keep at most one blank line in a row.
+// Quotes nested deeper than this keep the same prefix, so a hostile body cannot grow the output
+// with the square of its nesting.
+const MAX_QUOTE: usize = 5;
+
+fn quote_prefix(quote: usize) -> String {
+    "> ".repeat(quote.min(MAX_QUOTE))
+}
+
+fn blank(line: &str) -> bool {
+    let mut rest = line.trim_end();
+    while let Some(r) = rest.strip_prefix("> ") {
+        rest = r;
+    }
+    rest.is_empty() || rest == ">"
+}
+
 fn tidy(text: &str) -> String {
-    let mut out = Vec::new();
+    let mut out: Vec<&str> = Vec::new();
     for line in text.lines().map(str::trim_end) {
-        if line.trim_start_matches('>').trim().is_empty()
-            && out
-                .last()
-                .is_none_or(|l: &&str| l.trim_start_matches('>').trim().is_empty())
-        {
+        if blank(line) && out.last().is_none_or(|l| blank(l)) {
             continue;
         }
         out.push(line);
     }
-    while out
-        .last()
-        .is_some_and(|l| l.trim_start_matches('>').trim().is_empty())
-    {
+    while out.last().is_some_and(|l| blank(l)) {
         out.pop();
     }
     out.join("\n")
 }
 
 fn attr(tag: &str, name: &str) -> Option<String> {
-    let lower = tag.to_ascii_lowercase();
-    let mut from = 0;
-    while let Some(i) = lower[from..].find(&format!("{name}=")) {
-        let at = from + i;
-        from = at + name.len() + 1;
-        if at > 0 && !lower.as_bytes()[at - 1].is_ascii_whitespace() {
-            continue;
+    let mut rest = tag
+        .trim_start_matches('/')
+        .trim_start_matches(|c: char| c.is_ascii_alphanumeric());
+    loop {
+        rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == '/');
+        if rest.is_empty() {
+            return None;
         }
-        let value = &tag[from..];
-        let (quote, value) = match value.chars().next() {
-            Some(q @ ('"' | '\'')) => (Some(q), &value[1..]),
-            _ => (None, value),
+        let key_end = rest
+            .find(|c: char| c.is_whitespace() || c == '=' || c == '/')
+            .unwrap_or(rest.len());
+        let key = &rest[..key_end];
+        rest = rest[key_end..].trim_start();
+        let value = match rest.strip_prefix('=') {
+            Some(after) => {
+                let after = after.trim_start();
+                let (value, tail) = match after.chars().next() {
+                    Some(q @ ('"' | '\'')) => {
+                        let body = &after[1..];
+                        let end = body.find(q).unwrap_or(body.len());
+                        (&body[..end], body.get(end + 1..).unwrap_or(""))
+                    }
+                    _ => {
+                        let end = after.find(char::is_whitespace).unwrap_or(after.len());
+                        (&after[..end], &after[end..])
+                    }
+                };
+                rest = tail;
+                Some(value)
+            }
+            None => None,
         };
-        let end = match quote {
-            Some(q) => value.find(q).unwrap_or(value.len()),
-            None => value.find(char::is_whitespace).unwrap_or(value.len()),
-        };
-        return Some(decode_entities(&value[..end]));
+        if key.eq_ignore_ascii_case(name) {
+            return Some(decode_entities(value.unwrap_or("")));
+        }
+        if key_end == 0 && value.is_none() {
+            rest = rest.get(1..).unwrap_or("");
+        }
     }
-    None
 }
 
 fn decode_entities(s: &str) -> String {
@@ -486,17 +561,12 @@ fn share_id(url: &str) -> String {
 pub fn download(client: &Client, chat: &str, message_id: &str, out: &Path) -> Result<()> {
     let token = graph_token(client)?;
     let chat_id = resolve_chat(client, &token, chat)?;
-    let m: Message = check(
-        client
-            .get(format!(
-                "{GRAPH}/chats/{}/messages/{}",
-                encode(&chat_id),
-                encode(message_id)
-            ))
-            .bearer_auth(&token)
-            .send()?,
-    )?
-    .json()?;
+    let message_url = format!(
+        "{GRAPH}/chats/{}/messages/{}",
+        encode(&chat_id),
+        encode(message_id)
+    );
+    let m: Message = check(client.get(&message_url).bearer_auth(&token).send()?)?.json()?;
     let files: Vec<&Attachment> = m.files().collect();
     let images = m.images();
     if files.is_empty() && images.is_empty() {
@@ -507,30 +577,28 @@ pub fn download(client: &Client, chat: &str, message_id: &str, out: &Path) -> Re
     }
     fs::create_dir_all(out).with_context(|| format!("creating {}", out.display()))?;
     for (n, a) in files.iter().enumerate() {
-        let url = a.content_url.as_deref().ok_or_else(|| {
-            anyhow!(
-                "{} has no address",
-                one_line(a.name.as_deref().unwrap_or("a file"))
-            )
-        })?;
-        let bytes = shared_file(client, &token, url)?;
-        save(
-            out,
-            &safe_name(a.name.as_deref(), &format!("file-{n}")),
-            &bytes,
-        )?;
+        let name = safe_name(a.name.as_deref(), &format!("file-{}", n + 1));
+        let url = a
+            .content_url
+            .as_deref()
+            .ok_or_else(|| anyhow!("{} has no address", one_line(&name)))?;
+        let resp = shared_file(client, &token, url)?;
+        save(out, &name, resp)?;
     }
-    for (n, url) in images.iter().enumerate() {
+    for (n, id) in images.iter().enumerate() {
         let resp = check(
             client
-                .get(only_graph(url)?)
+                .get(format!(
+                    "{message_url}/hostedContents/{}/$value",
+                    encode(id)
+                ))
                 .bearer_auth(&token)
                 .timeout(TRANSFER_TIMEOUT)
                 .send()?,
         )?;
         let ext = match resp
             .headers()
-            .get(reqwest::header::CONTENT_TYPE)
+            .get(CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
         {
             Some(t) if t.starts_with("image/png") => "png",
@@ -538,7 +606,6 @@ pub fn download(client: &Client, chat: &str, message_id: &str, out: &Path) -> Re
             Some(t) if t.starts_with("image/gif") => "gif",
             _ => "bin",
         };
-        let bytes = resp.bytes()?;
         save(
             out,
             &format!(
@@ -546,7 +613,7 @@ pub fn download(client: &Client, chat: &str, message_id: &str, out: &Path) -> Re
                 safe_name(Some(message_id), "message"),
                 n + 1
             ),
-            &bytes,
+            resp,
         )?;
     }
     Ok(())
@@ -554,7 +621,8 @@ pub fn download(client: &Client, chat: &str, message_id: &str, out: &Path) -> Re
 
 // A chat file lives in its sender's OneDrive or SharePoint. Graph answers /content with a redirect to a
 // short-lived pre-authenticated address, which is fetched without the token so it never leaves Graph.
-fn shared_file(client: &Client, token: &str, url: &str) -> Result<Vec<u8>> {
+// That address authorises on its own, so it MUST NOT reach an error message.
+fn shared_file(client: &Client, token: &str, url: &str) -> Result<Response> {
     let resp = client
         .get(format!(
             "{GRAPH}/shares/{}/driveItem/content",
@@ -563,40 +631,52 @@ fn shared_file(client: &Client, token: &str, url: &str) -> Result<Vec<u8>> {
         .bearer_auth(token)
         .timeout(TRANSFER_TIMEOUT)
         .send()?;
-    if resp.status() == StatusCode::FOUND
-        || resp.status() == StatusCode::SEE_OTHER
-        || resp.status() == StatusCode::TEMPORARY_REDIRECT
-    {
-        let to = resp
-            .headers()
-            .get(LOCATION)
-            .and_then(|v| v.to_str().ok())
-            .ok_or_else(|| anyhow!("Graph redirected without a location"))?
-            .to_string();
-        if !to.starts_with("https://") {
-            bail!("refusing a download address that is not https");
-        }
-        return Ok(check(client.get(&to).timeout(TRANSFER_TIMEOUT).send()?)?
-            .bytes()?
-            .to_vec());
+    if !resp.status().is_redirection() {
+        return check(resp);
     }
-    Ok(check(resp)?.bytes()?.to_vec())
+    let to = resp
+        .headers()
+        .get(LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| anyhow!("Graph redirected without a location"))?
+        .to_string();
+    if !to.starts_with("https://") {
+        bail!("refusing a download address that is not https");
+    }
+    let resp = client
+        .get(&to)
+        .timeout(TRANSFER_TIMEOUT)
+        .send()
+        .map_err(|e| e.without_url())?;
+    if !resp.status().is_success() {
+        bail!("the file's download address returned {}", resp.status());
+    }
+    Ok(resp)
 }
 
-fn save(dir: &Path, name: &str, bytes: &[u8]) -> Result<()> {
+// Streams to a new file and removes it if the transfer fails, so no partial file is left.
+fn save(dir: &Path, name: &str, mut resp: Response) -> Result<()> {
     let path = unique_path(dir, name);
+    let shown = one_line(&path.display().to_string());
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&path)
-        .with_context(|| format!("writing {}", one_line(&path.display().to_string())))?;
-    file.write_all(bytes)?;
-    println!(
-        "{}  ({} bytes)",
-        one_line(&path.display().to_string()),
-        bytes.len()
-    );
-    Ok(())
+        .with_context(|| format!("writing {shown}"))?;
+    match io::copy(&mut resp, &mut file) {
+        Ok(bytes) => {
+            println!("{shown}  ({bytes} bytes)");
+            Ok(())
+        }
+        Err(e) => {
+            drop(file);
+            let _ = fs::remove_file(&path);
+            Err(anyhow!(
+                "downloading {shown} failed: {}",
+                one_line(&e.to_string())
+            ))
+        }
+    }
 }
 
 #[cfg(test)]
@@ -699,12 +779,98 @@ mod tests {
     }
 
     #[test]
-    fn hosted_images_keep_only_graph_urls() {
-        let html = "<img src=\"https://graph.microsoft.com/v1.0/chats/c/messages/1/hostedContents/aWQ=/$value\"><img src=\"https://evil.test/hostedContents/x\">";
+    fn hosted_images_take_only_ids_of_hosted_content_paths() {
+        let html = "<p><img src=\"https://graph.microsoft.com/v1.0/chats/c/messages/1/hostedContents/aWQ9eA==/$value\" alt='image'></p>\
+            <img src='https://graph.microsoft.com/v1.0/chats/c/messages/1/hostedContents/aWQ9eA==/$value'>\
+            <img src=\"https://graph.microsoft.com/v1.0/hostedContents/../me/messages\">\
+            <img src=\"https://graph.microsoft.com/v1.0/me/drive/root/children?x=/hostedContents/y/$value\">\
+            <img src=\"https://evil.test/v1.0/chats/c/messages/1/hostedContents/z/$value\">\
+            <div data-src=\"https://graph.microsoft.com/v1.0/chats/c/messages/1/hostedContents/q/$value\"></div>";
+        assert_eq!(hosted_images(html), vec!["aWQ9eA=="]);
+    }
+
+    #[test]
+    fn a_closing_bracket_inside_a_quoted_attribute_stays_in_the_tag() {
         assert_eq!(
-            hosted_images(html),
-            vec!["https://graph.microsoft.com/v1.0/chats/c/messages/1/hostedContents/aWQ=/$value"]
+            html_to_text("<img alt=\"a>b\"> after"),
+            "[image: a>b] after"
         );
+        assert_eq!(
+            html_to_text("<a href=\"https://x.test/?q=a>b\">t</a>"),
+            "t (https://x.test/?q=a>b)"
+        );
+    }
+
+    #[test]
+    fn a_link_cut_by_a_quote_does_not_panic_on_multibyte_text() {
+        let out = html_to_text("<blockquote><a href=\"https://x\"></blockquote>中文</a>");
+        assert!(out.contains("中文"), "{out}");
+    }
+
+    #[test]
+    fn nested_quotes_leave_no_empty_quote_lines_and_cap_their_depth() {
+        assert_eq!(
+            html_to_text("<blockquote><blockquote><p>a</p></blockquote></blockquote><p>b</p>"),
+            "> > a\nb"
+        );
+        let deep = format!(
+            "{}x{}",
+            "<blockquote>".repeat(50),
+            "</blockquote>".repeat(50)
+        );
+        assert_eq!(html_to_text(&deep), format!("{}x", "> ".repeat(MAX_QUOTE)));
+    }
+
+    #[test]
+    fn attr_ignores_names_inside_other_values_and_takes_the_first_real_one() {
+        assert_eq!(
+            attr(
+                "a title=\"x href=https://evil.test \" href=\"https://good.test/y\"",
+                "href"
+            )
+            .as_deref(),
+            Some("https://good.test/y")
+        );
+        assert_eq!(
+            attr("a href=\"\" href=\"https://evil.test\"", "href").as_deref(),
+            Some("")
+        );
+        assert_eq!(
+            attr("img alt = 'spaced' src=x", "alt").as_deref(),
+            Some("spaced")
+        );
+        assert_eq!(attr("input disabled alt=y", "alt").as_deref(), Some("y"));
+    }
+
+    #[test]
+    fn a_newline_in_alt_or_href_cannot_forge_a_line() {
+        let out = html_to_text("<img alt=\"&#10;[file] secret.pdf&#10;\">");
+        assert!(!out.contains('\n'), "{out}");
+        let out = html_to_text("<a href=\"https://x.test/&#10;[file] y\">t</a>");
+        assert!(!out.contains('\n'), "{out}");
+    }
+
+    #[test]
+    fn angle_bracket_text_and_list_paragraphs_survive() {
+        assert_eq!(html_to_text("<p>&gt;&gt;&gt;</p><p>&gt;</p>"), ">>>");
+        assert_eq!(
+            html_to_text("<ul><li><p>one</p></li><li><p>two</p></li></ul>"),
+            "- one\n- two"
+        );
+    }
+
+    #[test]
+    fn a_text_body_is_shown_as_written() {
+        let m = message(
+            r#"{"id":"5","createdDateTime":"2026-12-02T00:35:00Z","from":{"user":{"displayName":"Bot"}},
+            "body":{"contentType":"text","content":"use Vec<T> &amp; <b>\nline two"}}"#,
+        );
+        let out = render(&m);
+        assert!(
+            out.contains("  use Vec<T> &amp; <b>\n  line two\n"),
+            "{out}"
+        );
+        assert!(m.images().is_empty());
     }
 
     #[test]

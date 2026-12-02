@@ -170,7 +170,7 @@ pub fn check(resp: Response) -> Result<Response> {
         return Ok(resp);
     }
     let body = resp.text().unwrap_or_default();
-    bail!("Graph returned {status}: {}", snippet(&body))
+    bail!("Graph returned {status}: {}", one_line(&snippet(&body)))
 }
 
 // Device-code against the Teams client asks only for a Teams-native scope, which the tenant has

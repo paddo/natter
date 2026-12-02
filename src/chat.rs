@@ -39,6 +39,23 @@ struct Member {
 }
 
 impl Chat {
+    fn is_named(&self, needle_lower: &str) -> bool {
+        if self.label().to_lowercase() == needle_lower {
+            return true;
+        }
+        if self.topic.is_some() {
+            return false;
+        }
+        let sorted = |names: Vec<String>| {
+            let mut names = names;
+            names.sort();
+            names
+        };
+        let members = sorted(self.members.iter().filter_map(|m| m.display_name.as_ref()).map(|n| n.to_lowercase()).collect());
+        let wanted = sorted(needle_lower.split(',').map(|n| n.trim().to_string()).collect());
+        members == wanted
+    }
+
     fn label(&self) -> String {
         self.topic.clone().unwrap_or_else(|| {
             self.members
@@ -283,13 +300,15 @@ pub fn resolve_chat(client: &Client, token: &str, needle: &str) -> Result<String
 }
 
 // A name that is exactly one chat's label picks it, even when it is also part of other labels.
+// Graph lists a chat's members in no fixed order, so a chat with no topic also matches its member
+// names in any order.
 fn pick_chat(chats: Vec<Chat>, needle: &str) -> Result<String> {
     let needle_lower = needle.to_lowercase();
     let hits: Vec<Chat> = chats
         .into_iter()
-        .filter(|c| c.label().to_lowercase().contains(&needle_lower))
+        .filter(|c| c.label().to_lowercase().contains(&needle_lower) || c.is_named(&needle_lower))
         .collect();
-    let exact: Vec<&Chat> = hits.iter().filter(|c| c.label().to_lowercase() == needle_lower).collect();
+    let exact: Vec<&Chat> = hits.iter().filter(|c| c.is_named(&needle_lower)).collect();
     match (hits.len(), exact.as_slice()) {
         (0, _) => bail!("no chat matches {needle:?}"),
         (1, _) => Ok(hits[0].id.clone()),
@@ -325,6 +344,18 @@ mod tests {
     fn pick_chat_prefers_an_exact_label() {
         let chats = vec![chat("a", "Stand-Up"), chat("b", "Friday Stand-Up"), chat("c", "Release")];
         assert_eq!(pick_chat(chats, "stand-up").unwrap(), "a");
+    }
+
+    #[test]
+    fn pick_chat_matches_member_names_in_any_order() {
+        let one = |names: &[&str]| Chat {
+            id: names.join("+"),
+            chat_type: "oneOnOne".into(),
+            topic: None,
+            members: names.iter().map(|n| Member { display_name: Some((*n).into()) }).collect(),
+        };
+        let chats = vec![one(&["Ada Lovelace", "Grace Hopper"]), one(&["Grace Hopper", "Ada Lovelace", "Alan Turing"])];
+        assert_eq!(pick_chat(chats, "Grace Hopper, Ada Lovelace").unwrap(), "Ada Lovelace+Grace Hopper");
     }
 
     #[test]
