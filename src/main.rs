@@ -24,6 +24,9 @@ enum Cmd {
     Send {
         chat: String,
         message: String,
+        /// upload a file to your OneDrive, share it with the chat and attach it; repeat for more
+        #[arg(long = "attach")]
+        attach: Vec<PathBuf>,
         /// send as plain text instead of rendering Markdown
         #[arg(long)]
         plain: bool,
@@ -100,7 +103,7 @@ fn main() -> Result<()> {
     match cmd {
         Cmd::Login => graph::login(&client),
         Cmd::Chats => chat::chats(&client),
-        Cmd::Send { chat, message, plain } => chat::send(&client, &chat, &message, plain),
+        Cmd::Send { chat, message, attach, plain } => chat::send(&client, &chat, &message, &attach, plain),
         Cmd::Mail { cmd } => match cmd {
             MailCmd::List { folder, count } => mail::list(&client, &folder, count),
             MailCmd::Read { id } => mail::read(&client, &id),
