@@ -134,12 +134,14 @@ pub fn to_html(md: &str) -> String {
             // A block-HTML run (a line starting with a tag) spans several lines; emit each line as
             // escaped text with a hard break, so both the tags and the line breaks survive.
             Event::Html(t) => {
+                // The parser emits a block-HTML run one line per event, so add the break per event.
                 let mut out: Vec<Event> = Vec::new();
-                for (i, line) in t.trim_end_matches('\n').split('\n').enumerate() {
-                    if i > 0 {
-                        out.push(Event::HardBreak);
-                    }
+                for line in t.trim_end_matches('\n').split('\n') {
                     out.push(Event::Text(CowStr::from(line.to_string())));
+                    out.push(Event::HardBreak);
+                }
+                if !t.ends_with('\n') {
+                    out.pop();
                 }
                 out
             }
