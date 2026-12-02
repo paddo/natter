@@ -6,6 +6,7 @@ use reqwest::{
 };
 use serde::Deserialize;
 use std::{
+    collections::HashSet,
     fs,
     io::{self, Write},
     path::Path,
@@ -124,9 +125,15 @@ fn fetch_messages(client: &Client, token: &str, chat_id: &str, count: u32) -> Re
         count.min(PAGE)
     );
     let mut all = Vec::new();
+    let mut seen = HashSet::new();
     loop {
         let page: MessagePage = check(client.get(&url).bearer_auth(token).send()?)?.json()?;
-        all.extend(page.value);
+        // Graph paging can return a message on more than one page; keep the first of each id.
+        for m in page.value {
+            if seen.insert(m.id.clone()) {
+                all.push(m);
+            }
+        }
         if all.len() >= count as usize {
             all.truncate(count as usize);
             return Ok(all);

@@ -2,6 +2,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use reqwest::blocking::Client;
 use serde::Deserialize;
 use std::{
+    collections::HashSet,
     fs,
     path::{Path, PathBuf},
     time::Duration,
@@ -87,9 +88,13 @@ fn fetch_chats(client: &Client, token: &str) -> Result<Vec<Chat>> {
         chats.extend(page.value);
         match page.next {
             Some(n) => url = only_graph(&n)?.to_string(),
-            None => return Ok(chats),
+            None => break,
         }
     }
+    // Graph paging can return a chat on more than one page; keep the first of each id.
+    let mut seen = HashSet::new();
+    chats.retain(|c| seen.insert(c.id.clone()));
+    Ok(chats)
 }
 
 pub fn chats(client: &Client) -> Result<()> {
