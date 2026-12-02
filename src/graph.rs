@@ -15,7 +15,7 @@ const TEAMS_CLIENT: &str = "1fec8e78-bce4-4aaf-ab1b-5451cc387264";
 const OFFICE_CLIENT: &str = "d3590ed6-52b3-4102-aeff-aad2292ab01c";
 const AUTHORITY: &str = "https://login.microsoftonline.com/organizations/oauth2/v2.0";
 const NATIVE_SCOPE: &str = "offline_access openid profile https://api.spaces.skype.com/.default";
-const GRAPH_SCOPE: &str = "https://graph.microsoft.com/Chat.ReadWrite https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send https://graph.microsoft.com/Files.ReadWrite.All offline_access";
+const GRAPH_SCOPE: &str = "https://graph.microsoft.com/Chat.ReadWrite https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send https://graph.microsoft.com/Files.ReadWrite.All https://graph.microsoft.com/Calendars.ReadWrite offline_access";
 
 pub const GRAPH: &str = "https://graph.microsoft.com/v1.0";
 

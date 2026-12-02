@@ -31,13 +31,21 @@ natter mail send --to a@b.com --cc c@d.com \
 natter mail reply <message-id> --body "thanks"      # --all for reply-all; --attach to include a file
 natter mail attachments <message-id>                # list attachments with their ids
 natter mail download <message-id> --out ./dir       # all attachments; --attachment <id> for one
+
+# Outlook calendar
+natter cal list --days 7                             # upcoming events with their ids
+natter cal create --subject "Sync" \
+  --start 2026-12-05T14:00:00 --end 2026-12-05T14:30:00 \
+  --attendee a@b.com --online                        # repeat --attendee; --online adds a Teams link
 ```
 
 `login` opens a device-code sign-in and stores the refresh token in `~/.config/natter/refresh_token` (file mode 0600). A chat is matched by a case-insensitive substring of its name, and a name equal to one chat's whole name picks that chat even when it is part of others; a value starting with `19:` and containing `@` is treated as a chat id.
 
 `read` prints each message's UTC time, sender and id, the text converted from Teams' HTML, a reply's quoted preview as `> `, and `[file] name`, `[image]` or `[card]` for what it carries. System events show in brackets, such as `[call ended]`. `download` saves a message's shared files, fetched from the sender's OneDrive or SharePoint through Graph's shares API, and its pasted images. A name that is taken gets a numbered copy. A meeting chat you are not on the roster of answers 403. Meeting recordings and transcripts need a scope natter does not have. Mail attachments at or above 3 MB upload through a Graph upload session. A Teams attachment uploads to your OneDrive `Microsoft Teams Chat Files` folder, as the Teams client does, and is shared read-only with the other chat members; a name clash gets a numbered copy rather than overwriting.
 
-Message bodies (Teams `send`, mail `send` and `reply`) are rendered from Markdown, so ```code``` fences keep their whitespace, and `**bold**`, lists and links format. Pass `--plain` to send the text as typed.
+Message bodies (Teams `send`, mail `send` and `reply`, calendar `create`) are rendered from Markdown, so ```code``` fences keep their whitespace, and `**bold**`, lists and links format. Pass `--plain` to send the text as typed.
+
+`cal list` shows events in your mailbox time zone. `cal create` invites each `--attendee` by email, and `--online` makes it a Teams meeting with a join link; times take your mailbox time zone unless you pass `--tz`.
 
 ## How the auth works
 
@@ -46,7 +54,7 @@ Microsoft Graph is the supported API for Teams and mail, but many tenants requir
 natter reaches Graph without that consent, by borrowing consent the Teams client already has:
 
 1. A device-code sign-in against the first-party Teams client asks only for a Teams-native scope. That scope is already consented in the tenant, so no admin approval is prompted. The token returned is a [FOCI](https://github.com/secureworks/family-of-client-ids-research) family refresh token.
-2. That refresh token is redeemed against a second first-party client for a Graph-audience token. FOCI carries the Teams client's existing consent onto Graph, so the issued token holds `Chat.ReadWrite`, `Mail.ReadWrite`, `Mail.Send` and `Files.ReadWrite.All`.
+2. That refresh token is redeemed against a second first-party client for a Graph-audience token. FOCI carries the Teams client's existing consent onto Graph, so the issued token holds `Chat.ReadWrite`, `Mail.ReadWrite`, `Mail.Send`, `Files.ReadWrite.All` and `Calendars.ReadWrite`.
 
 Each redeem rotates the refresh token, so the sign-in lasts until the refresh token expires or is revoked.
 

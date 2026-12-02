@@ -1,3 +1,4 @@
+mod calendar;
 mod chat;
 mod graph;
 mod mail;
@@ -49,6 +50,47 @@ enum Cmd {
     Mail {
         #[command(subcommand)]
         cmd: MailCmd,
+    },
+    /// Outlook calendar
+    Cal {
+        #[command(subcommand)]
+        cmd: CalCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum CalCmd {
+    /// List upcoming events
+    List {
+        #[arg(long, default_value_t = 7, value_parser = clap::value_parser!(u32).range(1..))]
+        days: u32,
+    },
+    /// Create an event and invite attendees
+    Create {
+        #[arg(long)]
+        subject: String,
+        /// local start, e.g. 2026-12-05T14:00:00
+        #[arg(long)]
+        start: String,
+        /// local end, e.g. 2026-12-05T14:30:00
+        #[arg(long)]
+        end: String,
+        /// invite an attendee by email; repeat for more
+        #[arg(long = "attendee")]
+        attendee: Vec<String>,
+        /// make it a Teams online meeting with a join link
+        #[arg(long)]
+        online: bool,
+        #[arg(long)]
+        location: Option<String>,
+        #[arg(long)]
+        body: Option<String>,
+        /// Windows or IANA time zone; defaults to your mailbox time zone
+        #[arg(long)]
+        tz: Option<String>,
+        /// treat the body as plain text instead of Markdown
+        #[arg(long)]
+        plain: bool,
     },
 }
 
@@ -133,6 +175,31 @@ fn main() -> Result<()> {
             MailCmd::Download { id, attachment, out } => {
                 mail::download(&client, &id, attachment.as_deref(), &out)
             }
+        },
+        Cmd::Cal { cmd } => match cmd {
+            CalCmd::List { days } => calendar::list(&client, days),
+            CalCmd::Create {
+                subject,
+                start,
+                end,
+                attendee,
+                online,
+                location,
+                body,
+                tz,
+                plain,
+            } => calendar::create(
+                &client,
+                &subject,
+                &start,
+                &end,
+                &attendee,
+                online,
+                location.as_deref(),
+                body.as_deref(),
+                plain,
+                tz.as_deref(),
+            ),
         },
     }
 }
