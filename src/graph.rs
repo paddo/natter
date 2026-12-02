@@ -147,6 +147,12 @@ pub fn to_html(md: &str) -> String {
     out
 }
 
+// A reply comment is placed into an HTML body, so a plain comment is escaped and its newlines turned
+// into <br> rather than sent as text the client would read as markup.
+pub fn plain_to_html(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('\n', "<br>")
+}
+
 // Entra answers pending polls and refresh failures with an error JSON, so the body is parsed on any
 // status; a non-JSON body (a gateway 5xx, say) is reported with its status instead of an opaque
 // decode error.
@@ -241,4 +247,60 @@ pub fn graph_token(client: &Client) -> Result<String> {
             .context("the refresh token rotated but could not be saved; re-run `natter login`")?;
     }
     Ok(access)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inline_tag_survives_escaped() {
+        let html = to_html("use Vec<String> here");
+        assert!(html.contains("Vec&lt;String&gt;"), "{html}");
+        assert!(!html.contains("<String>"), "{html}");
+    }
+
+    #[test]
+    fn block_html_lines_keep_their_breaks() {
+        let html = to_html("<div>\nfoo\nbar");
+        assert!(html.contains("&lt;div&gt;"), "{html}");
+        assert!(!html.contains("foobar"), "{html}");
+        assert!(html.contains("<br"), "{html}");
+    }
+
+    #[test]
+    fn code_fence_keeps_whitespace() {
+        let html = to_html("```\n    indented line\n```");
+        assert!(html.contains("<pre>"), "{html}");
+        assert!(html.contains("    indented line"), "{html}");
+    }
+
+    #[test]
+    fn emphasis_renders() {
+        assert!(to_html("**bold**").contains("<strong>bold</strong>"));
+    }
+
+    #[test]
+    fn soft_break_becomes_hard_break() {
+        assert!(to_html("line one\nline two").contains("<br"));
+    }
+
+    #[test]
+    fn plain_to_html_escapes_and_breaks() {
+        assert_eq!(plain_to_html("a & <b>\nc"), "a &amp; &lt;b><br>c");
+    }
+
+    #[test]
+    fn one_line_drops_control_and_newlines() {
+        let out = one_line("a\u{1b}[2Jb\nc");
+        assert!(!out.contains('\u{1b}'));
+        assert!(!out.contains('\n'));
+    }
+
+    #[test]
+    fn clean_keeps_newlines_drops_escapes() {
+        let out = clean("line1\nline2\u{1b}X");
+        assert!(out.contains('\n'));
+        assert!(!out.contains('\u{1b}'));
+    }
 }

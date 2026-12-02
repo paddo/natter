@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use crate::graph::{check, clean, encode, graph_token, one_line, only_graph, snippet, to_html, GRAPH};
+use crate::graph::{check, clean, encode, graph_token, one_line, only_graph, plain_to_html, snippet, to_html, GRAPH};
 
 // Graph adds an attachment under 3 MB inline; at or above it the upload-session flow is required.
 const SMALL_ATTACH_LIMIT: u64 = 3 * 1024 * 1024;
@@ -252,13 +252,9 @@ pub fn send(
 
 pub fn reply(client: &Client, id: &str, body: &str, all: bool, attach: &[PathBuf], plain: bool) -> Result<()> {
     let token = graph_token(client)?;
-    // The reply comment is dropped into an HTML body, so a --plain comment is escaped with its
-    // newlines turned into <br> (runs of spaces still collapse, as HTML does).
-    let comment = if plain {
-        body.replace('&', "&amp;").replace('<', "&lt;").replace('\n', "<br>")
-    } else {
-        to_html(body)
-    };
+    // The reply comment is dropped into an HTML body, so a --plain comment is escaped (runs of
+    // spaces still collapse, as HTML does).
+    let comment = if plain { plain_to_html(body) } else { to_html(body) };
     if attach.is_empty() {
         let verb = if all { "replyAll" } else { "reply" };
         check(
@@ -557,4 +553,33 @@ fn upload_attachment(client: &Client, token: &str, msg_id: &str, name: &str, byt
         start = end;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn safe_name_strips_directories() {
+        assert_eq!(safe_name(Some("../../etc/passwd"), "x"), "passwd");
+        assert_eq!(safe_name(Some("/abs/f.txt"), "x"), "f.txt");
+    }
+
+    #[test]
+    fn safe_name_drops_leading_dots_and_controls() {
+        assert_eq!(safe_name(Some(".npmrc"), "x"), "npmrc");
+        assert!(!safe_name(Some("a\u{1b}b.txt"), "x").contains('\u{1b}'));
+    }
+
+    #[test]
+    fn safe_name_falls_back_on_empty_or_dots() {
+        assert_eq!(safe_name(Some(".."), "fallback"), "fallback");
+        assert_eq!(safe_name(None, "fallback"), "fallback");
+    }
+
+    #[test]
+    fn safe_name_caps_length() {
+        let long = "a".repeat(300);
+        assert!(safe_name(Some(&long), "x").len() <= 200);
+    }
 }
