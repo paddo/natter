@@ -17,6 +17,8 @@ natter login                          # sign in once with a device code
 
 # Teams
 natter chats                          # list your chats with their ids
+natter read "Release Chat" -n 50      # the last 50 messages, oldest first, each with its #id
+natter download "Release Chat" 1700000000000 --out ./dir   # that message's files and pasted images
 natter send "Release Chat" "ship it"  # match a chat by name, or pass a chat id
 natter send "Release Chat" "notes" --attach notes.pdf   # repeat --attach for more files
 
@@ -31,7 +33,9 @@ natter mail attachments <message-id>                # list attachments with thei
 natter mail download <message-id> --out ./dir       # all attachments; --attachment <id> for one
 ```
 
-`login` opens a device-code sign-in and stores the refresh token in `~/.config/natter/refresh_token` (file mode 0600). A chat is matched by a case-insensitive substring of its name; a value starting with `19:` and containing `@` is treated as a chat id. Mail attachments at or above 3 MB upload through a Graph upload session. A Teams attachment uploads to your OneDrive `Microsoft Teams Chat Files` folder, as the Teams client does, and is shared read-only with the other chat members; a name clash gets a numbered copy rather than overwriting.
+`login` opens a device-code sign-in and stores the refresh token in `~/.config/natter/refresh_token` (file mode 0600). A chat is matched by a case-insensitive substring of its name, and a name equal to one chat's whole name picks that chat even when it is part of others; a value starting with `19:` and containing `@` is treated as a chat id.
+
+`read` prints each message's UTC time, sender and id, the text converted from Teams' HTML, a reply's quoted preview as `> `, and `[file] name`, `[image]` or `[card]` for what it carries. System events show in brackets, such as `[call ended]`. `download` saves a message's shared files, fetched from the sender's OneDrive or SharePoint through Graph's shares API, and its pasted images. A name that is taken gets a numbered copy. A meeting chat you are not on the roster of answers 403. Meeting recordings and transcripts need a scope natter does not have. Mail attachments at or above 3 MB upload through a Graph upload session. A Teams attachment uploads to your OneDrive `Microsoft Teams Chat Files` folder, as the Teams client does, and is shared read-only with the other chat members; a name clash gets a numbered copy rather than overwriting.
 
 Message bodies (Teams `send`, mail `send` and `reply`) are rendered from Markdown, so ```code``` fences keep their whitespace, and `**bold**`, lists and links format. Pass `--plain` to send the text as typed.
 

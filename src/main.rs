@@ -1,6 +1,7 @@
 mod chat;
 mod graph;
 mod mail;
+mod messages;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -30,6 +31,19 @@ enum Cmd {
         /// send as plain text instead of rendering Markdown
         #[arg(long)]
         plain: bool,
+    },
+    /// Show a chat's recent messages, oldest first, with each message's id
+    Read {
+        chat: String,
+        #[arg(short = 'n', long, default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..))]
+        count: u32,
+    },
+    /// Download the files and images of one chat message, by the id `read` shows
+    Download {
+        chat: String,
+        message: String,
+        #[arg(long, default_value = ".")]
+        out: PathBuf,
     },
     /// Outlook mail
     Mail {
@@ -104,6 +118,8 @@ fn main() -> Result<()> {
         Cmd::Login => graph::login(&client),
         Cmd::Chats => chat::chats(&client),
         Cmd::Send { chat, message, attach, plain } => chat::send(&client, &chat, &message, &attach, plain),
+        Cmd::Read { chat, count } => messages::read(&client, &chat, count),
+        Cmd::Download { chat, message, out } => messages::download(&client, &chat, &message, &out),
         Cmd::Mail { cmd } => match cmd {
             MailCmd::List { folder, count } => mail::list(&client, &folder, count),
             MailCmd::Read { id } => mail::read(&client, &id),

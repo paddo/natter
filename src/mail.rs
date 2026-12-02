@@ -372,7 +372,7 @@ pub fn attachments(client: &Client, id: &str) -> Result<()> {
 // Keep only the final path component of an attacker-named attachment, drop control characters and
 // leading dots, so a download cannot escape the output directory or write a dotfile; an empty, "."
 // or ".." name falls back to a fixed stem.
-fn safe_name(name: Option<&str>, fallback: &str) -> String {
+pub fn safe_name(name: Option<&str>, fallback: &str) -> String {
     let cleaned = name
         .and_then(|n| Path::new(n).file_name())
         .and_then(|n| n.to_str())
@@ -406,7 +406,7 @@ fn truncate_name(name: &str, max_bytes: usize) -> String {
     format!("{}{}", &stem[..end], ext)
 }
 
-fn unique_path(dir: &Path, name: &str) -> PathBuf {
+pub fn unique_path(dir: &Path, name: &str) -> PathBuf {
     let candidate = dir.join(name);
     if !candidate.exists() {
         return candidate;

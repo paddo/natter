@@ -272,23 +272,30 @@ fn attachment_id(e_tag: &str) -> Option<String> {
 
 // A Graph chat id is 19:...@... (@thread.v2 for groups, @unq.gbl.spaces for one-on-one); anything
 // else is matched against chat labels.
-fn resolve_chat(client: &Client, token: &str, needle: &str) -> Result<String> {
+pub fn resolve_chat(client: &Client, token: &str, needle: &str) -> Result<String> {
     if needle.trim().is_empty() {
         bail!("no chat name or id given");
     }
     if needle.starts_with("19:") && needle.contains('@') {
         return Ok(needle.to_string());
     }
-    let mut hits = fetch_chats(client, token)?
+    pick_chat(fetch_chats(client, token)?, needle)
+}
+
+// A name that is exactly one chat's label picks it, even when it is also part of other labels.
+fn pick_chat(chats: Vec<Chat>, needle: &str) -> Result<String> {
+    let needle_lower = needle.to_lowercase();
+    let hits: Vec<Chat> = chats
         .into_iter()
-        .filter(|c| c.label().to_lowercase().contains(&needle.to_lowercase()));
-    let first = hits
-        .next()
-        .ok_or_else(|| anyhow!("no chat matches {needle:?}"))?;
-    if hits.next().is_some() {
-        bail!("{needle:?} matches more than one chat; use a longer name or the chat id from `natter chats`");
+        .filter(|c| c.label().to_lowercase().contains(&needle_lower))
+        .collect();
+    let exact: Vec<&Chat> = hits.iter().filter(|c| c.label().to_lowercase() == needle_lower).collect();
+    match (hits.len(), exact.as_slice()) {
+        (0, _) => bail!("no chat matches {needle:?}"),
+        (1, _) => Ok(hits[0].id.clone()),
+        (_, [one]) => Ok(one.id.clone()),
+        _ => bail!("{needle:?} matches more than one chat; use a longer name or the chat id from `natter chats`"),
     }
-    Ok(first.id)
 }
 
 #[cfg(test)]
@@ -308,6 +315,24 @@ mod tests {
         use base64::Engine;
         let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(r#"{"oid":"abc-123"}"#);
         assert_eq!(my_id(&format!("h.{payload}.s")).unwrap(), "abc-123");
+    }
+
+    fn chat(id: &str, topic: &str) -> Chat {
+        Chat { id: id.into(), chat_type: "group".into(), topic: Some(topic.into()), members: vec![] }
+    }
+
+    #[test]
+    fn pick_chat_prefers_an_exact_label() {
+        let chats = vec![chat("a", "Stand-Up"), chat("b", "Friday Stand-Up"), chat("c", "Release")];
+        assert_eq!(pick_chat(chats, "stand-up").unwrap(), "a");
+    }
+
+    #[test]
+    fn pick_chat_refuses_ambiguous_and_missing() {
+        let chats = || vec![chat("a", "Stand-Up Mon"), chat("b", "Stand-Up Fri")];
+        assert!(pick_chat(chats(), "stand-up").is_err());
+        assert!(pick_chat(chats(), "nothing").is_err());
+        assert_eq!(pick_chat(chats(), "fri").unwrap(), "b");
     }
 
     #[test]
