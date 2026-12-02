@@ -166,9 +166,10 @@ fn render(m: &Message) -> String {
     let mut out = String::new();
     if let Some(kind) = m.event.as_ref().and_then(|e| e.odata_type.as_deref()) {
         out.push_str(&format!(
-            "{}  [{}]\n",
+            "{}  [{}]  #{}\n",
             when(m.created.as_deref()),
-            event_name(kind)
+            event_name(kind),
+            one_line(&m.id)
         ));
         return out;
     }
@@ -340,11 +341,11 @@ pub fn html_to_text(html: &str) -> String {
                 }
                 ("li", true) => block(&mut out, quote),
                 ("td" | "th", true) => out.push('\t'),
-                ("pre", false) => {
+                ("pre" | "codeblock", false) => {
                     block(&mut out, quote);
                     pre += 1;
                 }
-                ("pre", true) => {
+                ("pre" | "codeblock", true) => {
                     pre = pre.saturating_sub(1);
                     block(&mut out, quote);
                 }
@@ -357,12 +358,12 @@ pub fn html_to_text(html: &str) -> String {
                     quote = quote.saturating_sub(1);
                     block(&mut out, quote);
                 }
-                ("img" | "emoji", false) => {
+                ("img" | "emoji" | "customemoji", false) => {
                     let alt = attr(tag, "alt")
                         .map(|a| one_line(&a))
                         .filter(|a| !a.is_empty() && a != "image");
                     match (name.as_str(), alt) {
-                        ("emoji", Some(a)) => out.push_str(&a),
+                        ("emoji" | "customemoji", Some(a)) => out.push_str(&a),
                         (_, Some(a)) => out.push_str(&format!("[image: {a}]")),
                         _ => out.push_str("[image]"),
                     }
@@ -860,6 +861,18 @@ mod tests {
     }
 
     #[test]
+    fn code_blocks_keep_lines_and_custom_emoji_show_their_name() {
+        assert_eq!(
+            html_to_text("<codeblock class=\"x\"><code>  a\n    b</code></codeblock>"),
+            "  a\n    b"
+        );
+        assert_eq!(
+            html_to_text("<customemoji alt=\"approved\"></customemoji>"),
+            "approved"
+        );
+    }
+
+    #[test]
     fn a_text_body_is_shown_as_written() {
         let m = message(
             r#"{"id":"5","createdDateTime":"2026-12-02T00:35:00Z","from":{"user":{"displayName":"Bot"}},
@@ -922,7 +935,7 @@ mod tests {
         let event = message(
             r##"{"id":"1","createdDateTime":"2026-12-02T00:32:00Z","eventDetail":{"@odata.type":"#microsoft.graph.callEndedEventMessageDetail"}}"##,
         );
-        assert_eq!(render(&event), "2026-12-02 00:32  [call ended]\n");
+        assert_eq!(render(&event), "2026-12-02 00:32  [call ended]  #1\n");
         let gone = message(
             r#"{"id":"2","createdDateTime":"2026-12-02T00:33:00Z","deletedDateTime":"2026-12-02T00:34:00Z","from":{"user":{"displayName":"A"}},"body":{"content":"secret"}}"#,
         );
