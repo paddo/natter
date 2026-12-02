@@ -396,6 +396,7 @@ fn truncate_name(name: &str, max_bytes: usize) -> String {
     let ext = Path::new(name)
         .extension()
         .and_then(|e| e.to_str())
+        .filter(|e| e.len() <= 32)
         .map(|e| format!(".{e}"))
         .unwrap_or_default();
     let stem = &name[..name.len() - ext.len()];
@@ -581,5 +582,8 @@ mod tests {
     fn safe_name_caps_length() {
         let long = "a".repeat(300);
         assert!(safe_name(Some(&long), "x").len() <= 200);
+        let long_ext = format!("a.{}", "x".repeat(250));
+        let name = safe_name(Some(&long_ext), "x");
+        assert!(name.len() <= 200 && name.starts_with("a."), "{name}");
     }
 }

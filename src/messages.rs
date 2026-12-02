@@ -261,10 +261,17 @@ fn hosted_images(html: &str) -> Vec<String> {
     let mut rest = html;
     while let Some(i) = rest.find('<') {
         rest = &rest[i + 1..];
+        if let Some(comment) = rest.strip_prefix("!--") {
+            rest = comment.split_once("-->").map_or("", |(_, after)| after);
+            continue;
+        }
         let end = tag_end(rest).unwrap_or(rest.len());
         let tag = &rest[..end];
         rest = &rest[end..];
-        if !tag.get(..3).is_some_and(|t| t.eq_ignore_ascii_case("img")) {
+        let name_end = tag
+            .find(|c: char| !c.is_ascii_alphanumeric())
+            .unwrap_or(tag.len());
+        if !tag[..name_end].eq_ignore_ascii_case("img") {
             continue;
         }
         let Some(src) = attr(tag, "src") else {
@@ -312,8 +319,13 @@ pub fn html_to_text(html: &str) -> String {
     let mut link_text = Vec::new();
     let mut pre = 0usize;
     let mut quote = 0usize;
+    let mut cell = 0usize;
     let mut rest = html;
     while !rest.is_empty() {
+        if let Some(comment) = rest.strip_prefix("<!--") {
+            rest = comment.split_once("-->").map_or("", |(_, after)| after);
+            continue;
+        }
         if let Some(stripped) = rest.strip_prefix('<') {
             let Some(end) = tag_end(stripped) else {
                 push_text(&mut out, &decode_entities(rest), pre > 0, quote);
@@ -328,8 +340,20 @@ pub fn html_to_text(html: &str) -> String {
                 .take_while(|c| c.is_ascii_alphanumeric())
                 .collect::<String>()
                 .to_ascii_lowercase();
+            if !closing && (name == "style" || name == "script") {
+                let close = format!("</{name}");
+                let at = rest.to_ascii_lowercase().find(&close).unwrap_or(rest.len());
+                rest = &rest[at..];
+                continue;
+            }
             match (name.as_str(), closing) {
                 ("br", _) => newline(&mut out, quote),
+                ("td" | "th", false) => cell += 1,
+                ("p" | "div", _) if cell > 0 => {
+                    if !out.is_empty() && !out.ends_with([' ', '\t', '\n']) {
+                        out.push(' ');
+                    }
+                }
                 (
                     "p" | "div" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "tr" | "ul" | "ol"
                     | "table",
@@ -337,10 +361,17 @@ pub fn html_to_text(html: &str) -> String {
                 ) => block(&mut out, quote),
                 ("li", false) => {
                     block(&mut out, quote);
-                    out.push_str("- ");
+                    if !out.ends_with("- ") {
+                        out.push_str("- ");
+                    }
                 }
                 ("li", true) => block(&mut out, quote),
-                ("td" | "th", true) => out.push('\t'),
+                ("td" | "th", true) => {
+                    cell = cell.saturating_sub(1);
+                    let trimmed = out.trim_end_matches(' ').len();
+                    out.truncate(trimmed);
+                    out.push('\t');
+                }
                 ("pre" | "codeblock", false) => {
                     block(&mut out, quote);
                     pre += 1;
@@ -362,8 +393,10 @@ pub fn html_to_text(html: &str) -> String {
                     let alt = attr(tag, "alt")
                         .map(|a| one_line(&a))
                         .filter(|a| !a.is_empty() && a != "image");
-                    match (name.as_str(), alt) {
-                        ("emoji" | "customemoji", Some(a)) => out.push_str(&a),
+                    let emoji = name != "img"
+                        || attr(tag, "itemtype").is_some_and(|t| t.ends_with("/Emoji"));
+                    match (emoji, alt) {
+                        (true, Some(a)) => out.push_str(&a),
                         (_, Some(a)) => out.push_str(&format!("[image: {a}]")),
                         _ => out.push_str("[image]"),
                     }
@@ -403,7 +436,8 @@ fn push_text(out: &mut String, text: &str, pre: bool, quote: usize) {
         }
         return;
     }
-    let mut last_space = out.ends_with(' ') || out.ends_with('\n') || out.is_empty();
+    let mut last_space =
+        out.ends_with(' ') || out.ends_with('\n') || out.ends_with('\t') || out.is_empty();
     for c in text.chars() {
         if c.is_whitespace() && c != '\u{a0}' {
             if !last_space {
@@ -870,6 +904,25 @@ mod tests {
             html_to_text("<customemoji alt=\"approved\"></customemoji>"),
             "approved"
         );
+    }
+
+    #[test]
+    fn comments_styles_emoji_cells_and_empty_items() {
+        assert_eq!(
+            html_to_text("<!-- don't --><p>shown</p><!--[if gte mso 9]><x>--><p>too</p>"),
+            "shown\ntoo"
+        );
+        assert_eq!(html_to_text("<style>p { color: red }</style><p>x</p>"), "x");
+        assert_eq!(
+            html_to_text("<img itemtype=\"http://schema.skype.com/Emoji\" alt=\"👍\"> ok"),
+            "👍 ok"
+        );
+        assert_eq!(
+            html_to_text("<table><tr><td><p>A</p></td>\n<td><p>B</p></td></tr></table>"),
+            "A\tB"
+        );
+        assert_eq!(html_to_text("<ul><li></li><li>two</li></ul>"), "- two");
+        assert_eq!(hosted_images("<!-- '<img src=\"x\"> --><imgx src=\"https://graph.microsoft.com/v1.0/chats/c/messages/1/hostedContents/a/$value\">"), Vec::<String>::new());
     }
 
     #[test]
