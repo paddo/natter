@@ -96,6 +96,15 @@ pub fn encode(s: &str) -> String {
     urlencoding::encode(s).into_owned()
 }
 
+// A user-supplied id goes into a URL path, so reject the segments a path resolves away (empty, "."
+// or "..") before encoding; otherwise `events/..` would normalise to the whole collection.
+pub(crate) fn path_id(s: &str) -> Result<String> {
+    if s.trim().is_empty() || s == "." || s == ".." {
+        bail!("invalid id {s:?}");
+    }
+    Ok(encode(s))
+}
+
 pub(crate) fn unsafe_char(c: char) -> bool {
     c.is_control()
         || c == '\u{2028}'
@@ -254,10 +263,11 @@ pub fn graph_token(client: &Client) -> Result<String> {
         ],
     )?;
     if let Some(e) = tr.error {
+        let desc = one_line(&snippet(&tr.error_description.unwrap_or_default()));
         if e == "invalid_grant" {
-            bail!("session expired; run `natter login`");
+            bail!("session invalid; run `natter login` if it expired, or a requested scope is not consented in your tenant: {desc}");
         }
-        bail!("token redeem failed ({e}): {}", tr.error_description.unwrap_or_default());
+        bail!("token redeem failed ({e}): {desc}");
     }
     let access = tr
         .access_token

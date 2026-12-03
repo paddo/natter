@@ -14,7 +14,7 @@ use std::{
 };
 
 use crate::chat::resolve_chat;
-use crate::graph::{check, clean, encode, graph_token, one_line, only_graph, GRAPH};
+use crate::graph::{check, clean, encode, graph_token, one_line, only_graph, path_id, GRAPH};
 use crate::mail::{create_unique, safe_name};
 
 // Graph's largest page of chat messages.
@@ -610,7 +610,7 @@ pub fn download(client: &Client, chat: &str, message_id: &str, out: &Path) -> Re
     let message_url = format!(
         "{GRAPH}/chats/{}/messages/{}",
         encode(&chat_id),
-        encode(message_id)
+        path_id(message_id)?
     );
     let m: Message = check(client.get(&message_url).bearer_auth(&token).send()?)?.json()?;
     let files: Vec<&Attachment> = m.files().collect();

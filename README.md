@@ -40,7 +40,7 @@ natter cal create --subject "Sync" \
 natter cal show <event-id>                           # one event's details and join link
 natter cal respond <event-id> accept                 # accept | decline | tentative; --comment, --no-notify
 natter cal cancel <event-id> --comment "..."         # organizer cancels and notifies attendees
-natter cal delete <event-id>                         # remove it from your calendar
+natter cal delete <event-id>                         # delete; cancels an organized meeting for attendees
 
 # Outlook contacts
 natter contacts list -n 50                           # your contacts with their ids

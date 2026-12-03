@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::graph::{
-    check, clean, encode, graph_token, local_tz, one_line, only_graph, plain_to_html, to_html, GRAPH,
+    check, clean, graph_token, local_tz, one_line, only_graph, path_id, plain_to_html, to_html, GRAPH,
 };
 
 #[derive(Deserialize)]
@@ -60,8 +60,6 @@ struct EventDetail {
     organizer: Option<Recipient>,
     #[serde(default)]
     attendees: Vec<Attendee>,
-    #[serde(rename = "isOnlineMeeting")]
-    is_online: Option<bool>,
     #[serde(rename = "onlineMeeting")]
     online_meeting: Option<OnlineMeeting>,
     #[serde(rename = "bodyPreview")]
@@ -225,17 +223,15 @@ pub fn create(
 }
 
 fn email_label(e: Option<&EmailAddress>) -> String {
-    match e {
-        Some(a) => {
-            let name = a.name.as_deref().unwrap_or("");
-            let addr = a.address.as_deref().unwrap_or("");
-            if name.is_empty() {
-                one_line(addr)
-            } else {
-                one_line(&format!("{name} <{addr}>"))
-            }
-        }
-        None => String::new(),
+    let Some(a) = e else { return String::new() };
+    let name = a.name.as_deref().map(|n| one_line(n).replace(['<', '>'], "")).unwrap_or_default();
+    let name = name.trim();
+    let addr = one_line(a.address.as_deref().unwrap_or(""));
+    match (name.is_empty(), addr.is_empty()) {
+        (false, false) => format!("{name} <{addr}>"),
+        (true, false) => addr,
+        (false, true) => name.to_string(),
+        (true, true) => String::new(),
     }
 }
 
@@ -246,7 +242,7 @@ pub fn show(client: &Client, id: &str) -> Result<()> {
         client
             .get(format!(
                 "{GRAPH}/me/events/{}?$select=subject,start,end,location,organizer,attendees,isOnlineMeeting,onlineMeeting,bodyPreview",
-                encode(id)
+                path_id(id)?
             ))
             .bearer_auth(&token)
             .header("Prefer", format!("outlook.timezone=\"{tz}\""))
@@ -259,11 +255,14 @@ pub fn show(client: &Client, id: &str) -> Result<()> {
         when(e.start.and_then(|s| s.date_time).as_deref()),
         when(e.end.and_then(|s| s.date_time).as_deref())
     );
-    if e.is_online == Some(true) {
-        if let Some(join) = e.online_meeting.and_then(|m| m.join_url) {
-            println!("Join:      {join}");
-        }
-    } else if let Some(loc) = e.location.and_then(|l| l.display_name) {
+    if let Some(join) = e.online_meeting.and_then(|m| m.join_url) {
+        println!("Join:      {}", one_line(&join));
+    }
+    if let Some(loc) = e
+        .location
+        .and_then(|l| l.display_name)
+        .filter(|l| !l.trim().is_empty())
+    {
         println!("Location:  {}", one_line(&loc));
     }
     println!("Organizer: {}", email_label(e.organizer.and_then(|o| o.email_address).as_ref()));
@@ -285,11 +284,11 @@ pub fn cancel(client: &Client, id: &str, comment: Option<&str>) -> Result<()> {
     let token = graph_token(client)?;
     let mut body = serde_json::json!({});
     if let Some(c) = comment {
-        body["comment"] = serde_json::json!(c);
+        body["Comment"] = serde_json::json!(c);
     }
     check(
         client
-            .post(format!("{GRAPH}/me/events/{}/cancel", encode(id)))
+            .post(format!("{GRAPH}/me/events/{}/cancel", path_id(id)?))
             .bearer_auth(&token)
             .json(&body)
             .send()?,
@@ -307,7 +306,7 @@ pub fn respond(client: &Client, id: &str, response: &str, comment: Option<&str>,
     }
     check(
         client
-            .post(format!("{GRAPH}/me/events/{}/{response}", encode(id)))
+            .post(format!("{GRAPH}/me/events/{}/{response}", path_id(id)?))
             .bearer_auth(&token)
             .json(&body)
             .send()?,
@@ -320,7 +319,7 @@ pub fn delete(client: &Client, id: &str) -> Result<()> {
     let token = graph_token(client)?;
     check(
         client
-            .delete(format!("{GRAPH}/me/events/{}", encode(id)))
+            .delete(format!("{GRAPH}/me/events/{}", path_id(id)?))
             .bearer_auth(&token)
             .send()?,
     )?;

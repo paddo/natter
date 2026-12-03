@@ -3,7 +3,7 @@ use reqwest::blocking::Client;
 use serde::Deserialize;
 use std::collections::HashSet;
 
-use crate::graph::{check, encode, graph_token, local_tz, one_line, only_graph, GRAPH};
+use crate::graph::{check, encode, graph_token, local_tz, one_line, only_graph, path_id, GRAPH};
 
 #[derive(Deserialize)]
 struct ListPage {
@@ -52,9 +52,12 @@ fn all_lists(client: &Client, token: &str) -> Result<Vec<TodoList>> {
         lists.extend(page.value);
         match page.next {
             Some(n) if seen_links.insert(n.clone()) => url = only_graph(&n)?.to_string(),
-            _ => return Ok(lists),
+            _ => break,
         }
     }
+    let mut seen = HashSet::new();
+    lists.retain(|l| seen.insert(l.id.clone()));
+    Ok(lists)
 }
 
 // The default list when no name is given, else the one list whose name contains the needle.
@@ -64,23 +67,24 @@ fn resolve_list(client: &Client, token: &str, name: Option<&str>) -> Result<Stri
         None => lists
             .iter()
             .find(|l| l.wellknown.as_deref() == Some("defaultList"))
-            .or_else(|| lists.first())
             .map(|l| l.id.clone())
-            .ok_or_else(|| anyhow::anyhow!("you have no task lists")),
+            .ok_or_else(|| anyhow::anyhow!("no default task list; pass --list")),
         Some(q) => {
+            if q.trim().is_empty() {
+                bail!("no task list name given");
+            }
+            if let Some(l) = lists.iter().find(|l| l.id == q) {
+                return Ok(l.id.clone());
+            }
             let needle = q.to_lowercase();
-            let hits: Vec<&TodoList> = lists
-                .iter()
-                .filter(|l| {
-                    l.display_name
-                        .as_deref()
-                        .is_some_and(|d| d.to_lowercase().contains(&needle))
-                })
-                .collect();
-            match hits.as_slice() {
-                [one] => Ok(one.id.clone()),
-                [] => bail!("no task list matches {q:?}"),
-                _ => bail!("{q:?} matches more than one task list"),
+            let lower = |l: &TodoList| l.display_name.as_deref().unwrap_or("").to_lowercase();
+            let hits: Vec<&TodoList> = lists.iter().filter(|l| lower(l).contains(&needle)).collect();
+            let exact: Vec<&TodoList> = hits.iter().copied().filter(|l| lower(l) == needle).collect();
+            match (hits.len(), exact.as_slice()) {
+                (0, _) => bail!("no task list matches {q:?}"),
+                (1, _) => Ok(hits[0].id.clone()),
+                (_, [one]) => Ok(one.id.clone()),
+                _ => bail!("{q:?} matches more than one task list; use a longer name or the id"),
             }
         }
     }
@@ -101,12 +105,20 @@ pub fn lists(client: &Client) -> Result<()> {
 
 pub fn list(client: &Client, name: Option<&str>) -> Result<()> {
     let token = graph_token(client)?;
+    let tz = local_tz();
     let list_id = resolve_list(client, &token, name)?;
     let mut url = format!("{GRAPH}/me/todo/lists/{}/tasks?$top=50", encode(&list_id));
     let mut seen = HashSet::new();
     let mut seen_links = HashSet::new();
     loop {
-        let page: TaskPage = check(client.get(&url).bearer_auth(&token).send()?)?.json()?;
+        let page: TaskPage = check(
+            client
+                .get(&url)
+                .bearer_auth(&token)
+                .header("Prefer", format!("outlook.timezone=\"{tz}\""))
+                .send()?,
+        )?
+        .json()?;
         for t in page.value {
             if !seen.insert(t.id.clone()) {
                 continue;
@@ -155,7 +167,7 @@ pub fn delete(client: &Client, id: &str, name: Option<&str>) -> Result<()> {
     let list_id = resolve_list(client, &token, name)?;
     check(
         client
-            .delete(format!("{GRAPH}/me/todo/lists/{}/tasks/{}", encode(&list_id), encode(id)))
+            .delete(format!("{GRAPH}/me/todo/lists/{}/tasks/{}", encode(&list_id), path_id(id)?))
             .bearer_auth(&token)
             .send()?,
     )?;
@@ -168,7 +180,7 @@ pub fn done(client: &Client, id: &str, name: Option<&str>) -> Result<()> {
     let list_id = resolve_list(client, &token, name)?;
     check(
         client
-            .patch(format!("{GRAPH}/me/todo/lists/{}/tasks/{}", encode(&list_id), encode(id)))
+            .patch(format!("{GRAPH}/me/todo/lists/{}/tasks/{}", encode(&list_id), path_id(id)?))
             .bearer_auth(&token)
             .json(&serde_json::json!({ "status": "completed" }))
             .send()?,

@@ -3,7 +3,7 @@ use reqwest::blocking::Client;
 use serde::Deserialize;
 use std::collections::HashSet;
 
-use crate::graph::{check, encode, graph_token, one_line, only_graph, GRAPH};
+use crate::graph::{check, graph_token, one_line, only_graph, path_id, GRAPH};
 
 #[derive(Deserialize)]
 struct ContactPage {
@@ -43,11 +43,16 @@ pub fn list(client: &Client, count: u32) -> Result<()> {
             if !seen.insert(c.id.clone()) {
                 continue;
             }
-            let email = c.emails.first().and_then(|e| e.address.as_deref()).unwrap_or("");
+            let email = c
+                .emails
+                .iter()
+                .find_map(|e| e.address.as_deref().filter(|a| !a.is_empty()))
+                .unwrap_or("");
             let phone = c
                 .mobile
                 .as_deref()
-                .or_else(|| c.business_phones.first().map(String::as_str))
+                .filter(|s| !s.is_empty())
+                .or_else(|| c.business_phones.iter().find(|p| !p.is_empty()).map(String::as_str))
                 .unwrap_or("");
             println!(
                 "{:28.28}  {:32.32}  {:16.16}  {}",
@@ -76,6 +81,14 @@ pub fn add(
     emails: &[String],
     phones: &[String],
 ) -> Result<()> {
+    if name.is_none()
+        && given.is_none()
+        && surname.is_none()
+        && emails.is_empty()
+        && phones.is_empty()
+    {
+        anyhow::bail!("give at least one of --name, --given, --surname, --email or --phone");
+    }
     let token = graph_token(client)?;
     let mut contact = serde_json::json!({});
     if let Some(n) = name {
@@ -110,7 +123,7 @@ pub fn delete(client: &Client, id: &str) -> Result<()> {
     let token = graph_token(client)?;
     check(
         client
-            .delete(format!("{GRAPH}/me/contacts/{}", encode(id)))
+            .delete(format!("{GRAPH}/me/contacts/{}", path_id(id)?))
             .bearer_auth(&token)
             .send()?,
     )?;

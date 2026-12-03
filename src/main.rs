@@ -123,7 +123,7 @@ enum CalCmd {
         #[arg(long = "no-notify")]
         no_notify: bool,
     },
-    /// Delete an event from your calendar
+    /// Delete an event; deleting a meeting you organize cancels it for attendees
     Delete { id: String },
 }
 

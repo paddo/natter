@@ -10,7 +10,10 @@ use std::{
     time::Duration,
 };
 
-use crate::graph::{check, clean, encode, graph_token, one_line, only_graph, plain_to_html, snippet, to_html, GRAPH};
+use crate::graph::{
+    check, clean, encode, graph_token, one_line, only_graph, path_id, plain_to_html, snippet, to_html,
+    GRAPH,
+};
 
 // Graph adds an attachment under 3 MB inline; at or above it the upload-session flow is required.
 const SMALL_ATTACH_LIMIT: u64 = 3 * 1024 * 1024;
@@ -88,7 +91,7 @@ pub fn list(client: &Client, folder: &str, count: u32) -> Result<()> {
     let per = count.clamp(1, 1000);
     let mut url = format!(
         "{GRAPH}/me/mailFolders/{}/messages?$top={per}&$select=id,subject,receivedDateTime,from,isRead,hasAttachments&$orderby=receivedDateTime%20desc",
-        encode(folder)
+        path_id(folder)?
     );
     let mut shown = 0;
     loop {
@@ -161,7 +164,7 @@ pub fn read(client: &Client, id: &str) -> Result<()> {
     let token = graph_token(client)?;
     let url = format!(
         "{GRAPH}/me/messages/{}?$select=subject,from,toRecipients,ccRecipients,bccRecipients,receivedDateTime,hasAttachments,body",
-        encode(id)
+        path_id(id)?
     );
     let m: MessageFull = check(
         client
@@ -259,7 +262,7 @@ pub fn reply(client: &Client, id: &str, body: &str, all: bool, attach: &[PathBuf
         let verb = if all { "replyAll" } else { "reply" };
         check(
             client
-                .post(format!("{GRAPH}/me/messages/{}/{verb}", encode(id)))
+                .post(format!("{GRAPH}/me/messages/{}/{verb}", path_id(id)?))
                 .bearer_auth(&token)
                 .json(&json!({ "comment": comment }))
                 .send()?,
@@ -269,7 +272,7 @@ pub fn reply(client: &Client, id: &str, body: &str, all: bool, attach: &[PathBuf
         let verb = if all { "createReplyAll" } else { "createReply" };
         let draft: Created = check(
             client
-                .post(format!("{GRAPH}/me/messages/{}/{verb}", encode(id)))
+                .post(format!("{GRAPH}/me/messages/{}/{verb}", path_id(id)?))
                 .bearer_auth(&token)
                 .json(&json!({ "comment": comment }))
                 .send()?,
@@ -342,7 +345,7 @@ impl AttachmentHead {
 fn fetch_attachments(client: &Client, token: &str, id: &str) -> Result<Vec<AttachmentHead>> {
     let mut url = format!(
         "{GRAPH}/me/messages/{}/attachments?$select=id,name,size,contentType",
-        encode(id)
+        path_id(id)?
     );
     let mut all = Vec::new();
     loop {
@@ -455,7 +458,7 @@ pub fn download(client: &Client, id: &str, attachment: Option<&str>, out: &Path)
             client
                 .get(format!(
                     "{GRAPH}/me/messages/{}/attachments/{}/$value",
-                    encode(id),
+                    path_id(id)?,
                     encode(&a.id)
                 ))
                 .bearer_auth(&token)
