@@ -184,14 +184,14 @@ pub fn send(
     plain: bool,
 ) -> Result<()> {
     let token = graph_token(client)?;
-    let id = resolve_chat(client, &token, chat)?;
+    let (id, label) = resolve_chat_labelled(client, &token, chat)?;
     if attach.is_empty() {
         let body = if plain {
             serde_json::json!({ "contentType": "text", "content": message })
         } else {
             serde_json::json!({ "contentType": "html", "content": to_html(message) })
         };
-        return post(client, &token, &id, serde_json::json!({ "body": body }), &[]);
+        return post(client, &token, &id, label.as_deref(), serde_json::json!({ "body": body }), &[]);
     }
     let mut html = if plain {
         plain_to_html(message)
@@ -232,7 +232,7 @@ pub fn send(
         "body": { "contentType": "html", "content": html },
         "attachments": attachments,
     });
-    post(client, &token, &id, payload, &uploaded)
+    post(client, &token, &id, label.as_deref(), payload, &uploaded)
 }
 
 // On a definite rejection (a 4xx) the uploaded files are removed, since no message points at them.
@@ -241,6 +241,7 @@ fn post(
     client: &Client,
     token: &str,
     chat_id: &str,
+    target: Option<&str>,
     payload: serde_json::Value,
     uploaded: &[(String, String)],
 ) -> Result<()> {
@@ -251,7 +252,10 @@ fn post(
         .send();
     match sent {
         Ok(resp) if resp.status().is_success() => {
-            println!("Sent.");
+            match target {
+                Some(t) => println!("Sent to {t}."),
+                None => println!("Sent."),
+            }
             Ok(())
         }
         Ok(resp) => {
@@ -490,31 +494,42 @@ fn is_guid(s: &str) -> bool {
 // A Graph chat id is 19:...@... (@thread.v2 for groups, @unq.gbl.spaces for one-on-one); anything
 // else is matched against chat labels.
 pub fn resolve_chat(client: &Client, token: &str, needle: &str) -> Result<String> {
+    Ok(resolve_chat_labelled(client, token, needle)?.0)
+}
+
+// The chat id, plus its label when a name (not an id) selected it, so send can show the target.
+fn resolve_chat_labelled(
+    client: &Client,
+    token: &str,
+    needle: &str,
+) -> Result<(String, Option<String>)> {
     if needle.trim().is_empty() {
         bail!("no chat name or id given");
     }
     if needle.starts_with("19:") && needle.contains('@') {
-        return Ok(needle.to_string());
+        return Ok((needle.to_string(), None));
     }
-    pick_chat(fetch_chats(client, token)?, needle)
+    let (id, label) = pick_chat(fetch_chats(client, token)?, needle)?;
+    Ok((id, Some(label)))
 }
 
 // A name that is exactly one chat's label picks it, even when it is also part of other labels.
 // Graph lists a chat's members in no fixed order, so a chat with no topic also matches its member
 // names in any order.
-fn pick_chat(chats: Vec<Chat>, needle: &str) -> Result<String> {
+fn pick_chat(chats: Vec<Chat>, needle: &str) -> Result<(String, String)> {
     let needle_lower = needle.to_lowercase();
     let hits: Vec<Chat> = chats
         .into_iter()
         .filter(|c| c.label().to_lowercase().contains(&needle_lower) || c.is_named(&needle_lower))
         .collect();
     let exact: Vec<&Chat> = hits.iter().filter(|c| c.is_named(&needle_lower)).collect();
-    match (hits.len(), exact.as_slice()) {
+    let chosen = match (hits.len(), exact.as_slice()) {
         (0, _) => bail!("no chat matches {needle:?}"),
-        (1, _) => Ok(hits[0].id.clone()),
-        (_, [one]) => Ok(one.id.clone()),
+        (1, _) => &hits[0],
+        (_, [one]) => one,
         _ => bail!("{needle:?} matches more than one chat; use a longer name or the chat id from `natter chats`"),
-    }
+    };
+    Ok((chosen.id.clone(), one_line(&chosen.label())))
 }
 
 #[cfg(test)]
@@ -536,7 +551,7 @@ mod tests {
     #[test]
     fn pick_chat_prefers_an_exact_label() {
         let chats = vec![chat("a", "Stand-Up"), chat("b", "Friday Stand-Up"), chat("c", "Release")];
-        assert_eq!(pick_chat(chats, "stand-up").unwrap(), "a");
+        assert_eq!(pick_chat(chats, "stand-up").unwrap().0, "a");
     }
 
     #[test]
@@ -548,7 +563,7 @@ mod tests {
             members: names.iter().map(|n| Member { display_name: Some((*n).into()) }).collect(),
         };
         let chats = vec![one(&["Ada Lovelace", "Grace Hopper"]), one(&["Grace Hopper", "Ada Lovelace", "Alan Turing"])];
-        assert_eq!(pick_chat(chats, "Grace Hopper, Ada Lovelace").unwrap(), "Ada Lovelace+Grace Hopper");
+        assert_eq!(pick_chat(chats, "Grace Hopper, Ada Lovelace").unwrap().0, "Ada Lovelace+Grace Hopper");
     }
 
     #[test]
@@ -556,7 +571,7 @@ mod tests {
         let chats = || vec![chat("a", "Stand-Up Mon"), chat("b", "Stand-Up Fri")];
         assert!(pick_chat(chats(), "stand-up").is_err());
         assert!(pick_chat(chats(), "nothing").is_err());
-        assert_eq!(pick_chat(chats(), "fri").unwrap(), "b");
+        assert_eq!(pick_chat(chats(), "fri").unwrap().0, "b");
     }
 
     #[test]
