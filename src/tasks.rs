@@ -2,15 +2,11 @@ use anyhow::{bail, Result};
 use reqwest::blocking::Client;
 use serde::Deserialize;
 use std::collections::HashSet;
+use std::ops::ControlFlow;
 
-use crate::graph::{check, encode, graph_token, local_tz, one_line, only_graph, path_id, GRAPH};
-
-#[derive(Deserialize)]
-struct ListPage {
-    value: Vec<TodoList>,
-    #[serde(rename = "@odata.nextLink")]
-    next: Option<String>,
-}
+use crate::graph::{
+    check, encode, graph_token, local_tz, one_line, pages, path_id, prefer_tz, GRAPH,
+};
 
 #[derive(Deserialize)]
 struct TodoList {
@@ -19,13 +15,6 @@ struct TodoList {
     display_name: Option<String>,
     #[serde(rename = "wellknownListName")]
     wellknown: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct TaskPage {
-    value: Vec<Task>,
-    #[serde(rename = "@odata.nextLink")]
-    next: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -44,17 +33,12 @@ struct Due {
 }
 
 fn all_lists(client: &Client, token: &str) -> Result<Vec<TodoList>> {
-    let mut url = format!("{GRAPH}/me/todo/lists");
+    let url = format!("{GRAPH}/me/todo/lists");
     let mut lists = Vec::new();
-    let mut seen_links = HashSet::new();
-    loop {
-        let page: ListPage = check(client.get(&url).bearer_auth(token).send()?)?.json()?;
-        lists.extend(page.value);
-        match page.next {
-            Some(n) if seen_links.insert(n.clone()) => url = only_graph(&n)?.to_string(),
-            _ => break,
-        }
-    }
+    pages(client, token, url, None, |page: Vec<TodoList>| {
+        lists.extend(page);
+        ControlFlow::Continue(())
+    })?;
     let mut seen = HashSet::new();
     lists.retain(|l| seen.insert(l.id.clone()));
     Ok(lists)
@@ -105,21 +89,12 @@ pub fn lists(client: &Client) -> Result<()> {
 
 pub fn list(client: &Client, name: Option<&str>) -> Result<()> {
     let token = graph_token(client)?;
-    let tz = local_tz();
+    let prefer = prefer_tz();
     let list_id = resolve_list(client, &token, name)?;
-    let mut url = format!("{GRAPH}/me/todo/lists/{}/tasks?$top=50", encode(&list_id));
+    let url = format!("{GRAPH}/me/todo/lists/{}/tasks?$top=50", encode(&list_id));
     let mut seen = HashSet::new();
-    let mut seen_links = HashSet::new();
-    loop {
-        let page: TaskPage = check(
-            client
-                .get(&url)
-                .bearer_auth(&token)
-                .header("Prefer", format!("outlook.timezone=\"{tz}\""))
-                .send()?,
-        )?
-        .json()?;
-        for t in page.value {
+    pages(client, &token, url, Some(&prefer), |page: Vec<Task>| {
+        for t in page {
             if !seen.insert(t.id.clone()) {
                 continue;
             }
@@ -136,11 +111,8 @@ pub fn list(client: &Client, name: Option<&str>) -> Result<()> {
                 t.id
             );
         }
-        match page.next {
-            Some(n) if seen_links.insert(n.clone()) => url = only_graph(&n)?.to_string(),
-            _ => return Ok(()),
-        }
-    }
+        ControlFlow::Continue(())
+    })
 }
 
 pub fn add(client: &Client, title: &str, name: Option<&str>, due: Option<&str>) -> Result<()> {

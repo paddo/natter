@@ -4,16 +4,16 @@ use reqwest::blocking::Client;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
-    collections::HashSet,
     fs::{self, OpenOptions},
     io::Write,
+    ops::ControlFlow,
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     time::Duration,
 };
 
 use crate::graph::{
-    check, clean, encode, graph_token, one_line, only_graph, path_id, plain_to_html, snippet, to_html,
+    check, clean, encode, graph_token, one_line, pages, path_id, plain_to_html, snippet, to_html,
     GRAPH,
 };
 
@@ -69,13 +69,6 @@ impl Recipient {
 }
 
 #[derive(Deserialize)]
-struct MessageList {
-    value: Vec<MessageHead>,
-    #[serde(rename = "@odata.nextLink")]
-    next: Option<String>,
-}
-
-#[derive(Deserialize)]
 struct MessageHead {
     id: String,
     subject: Option<String>,
@@ -91,15 +84,13 @@ struct MessageHead {
 pub fn list(client: &Client, folder: &str, count: u32) -> Result<()> {
     let token = graph_token(client)?;
     let per = count.clamp(1, 1000);
-    let mut url = format!(
+    let url = format!(
         "{GRAPH}/me/mailFolders/{}/messages?$top={per}&$select=id,subject,receivedDateTime,from,isRead,hasAttachments&$orderby=receivedDateTime%20desc",
         path_id(folder)?
     );
     let mut shown = 0;
-    let mut seen_links = HashSet::new();
-    loop {
-        let page: MessageList = check(client.get(&url).bearer_auth(&token).send()?)?.json()?;
-        for m in page.value {
+    pages(client, &token, url, None, |page: Vec<MessageHead>| {
+        for m in page {
             let unread = if m.is_read == Some(false) { '*' } else { ' ' };
             let att = if m.has_attachments == Some(true) { '+' } else { ' ' };
             let when = m.received.unwrap_or_default().replacen('T', " ", 1);
@@ -113,14 +104,11 @@ pub fn list(client: &Client, folder: &str, count: u32) -> Result<()> {
             );
             shown += 1;
             if shown >= count {
-                return Ok(());
+                return ControlFlow::Break(());
             }
         }
-        match page.next {
-            Some(n) if seen_links.insert(n.clone()) => url = only_graph(&n)?.to_string(),
-            _ => return Ok(()),
-        }
-    }
+        ControlFlow::Continue(())
+    })
 }
 
 #[derive(Deserialize)]
@@ -317,13 +305,6 @@ fn send_draft(client: &Client, token: &str, draft_id: &str) -> Result<()> {
 }
 
 #[derive(Deserialize)]
-struct AttachmentList {
-    value: Vec<AttachmentHead>,
-    #[serde(rename = "@odata.nextLink")]
-    next: Option<String>,
-}
-
-#[derive(Deserialize)]
 struct AttachmentHead {
     id: String,
     name: Option<String>,
@@ -346,20 +327,16 @@ impl AttachmentHead {
 }
 
 fn fetch_attachments(client: &Client, token: &str, id: &str) -> Result<Vec<AttachmentHead>> {
-    let mut url = format!(
+    let url = format!(
         "{GRAPH}/me/messages/{}/attachments?$select=id,name,size,contentType",
         path_id(id)?
     );
     let mut all = Vec::new();
-    let mut seen_links = HashSet::new();
-    loop {
-        let page: AttachmentList = check(client.get(&url).bearer_auth(token).send()?)?.json()?;
-        all.extend(page.value);
-        match page.next {
-            Some(n) if seen_links.insert(n.clone()) => url = only_graph(&n)?.to_string(),
-            _ => return Ok(all),
-        }
-    }
+    pages(client, token, url, None, |page: Vec<AttachmentHead>| {
+        all.extend(page);
+        ControlFlow::Continue(())
+    })?;
+    Ok(all)
 }
 
 pub fn attachments(client: &Client, id: &str) -> Result<()> {
