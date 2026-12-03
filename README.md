@@ -9,7 +9,7 @@ Microsoft Teams and Outlook — chat, mail, calendar, contacts and tasks — fro
 From crates.io:
 
 ```sh
-cargo install natter
+cargo install natter-cli
 ```
 
 Prebuilt binary (macOS arm64/x86_64, Linux x86_64):

@@ -12,7 +12,7 @@ use reqwest::blocking::Client;
 use std::{path::PathBuf, time::Duration};
 
 #[derive(Parser)]
-#[command(about = "Microsoft Teams chats and Outlook mail from the command line, as yourself")]
+#[command(about = "Microsoft Teams and Outlook (mail, calendar, contacts, tasks) from the command line, as yourself")]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
