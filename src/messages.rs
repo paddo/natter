@@ -9,24 +9,18 @@ use std::{
     collections::HashSet,
     fs,
     io::{self, Write},
+    ops::ControlFlow,
     path::Path,
     time::Duration,
 };
 
 use crate::chat::resolve_chat;
-use crate::graph::{check, clean, encode, graph_token, one_line, only_graph, path_id, GRAPH};
+use crate::graph::{check, clean, encode, graph_token, one_line, pages, path_id, GRAPH};
 use crate::mail::{create_unique, safe_name};
 
 // Graph's largest page of chat messages.
 const PAGE: u32 = 50;
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(300);
-
-#[derive(Deserialize)]
-struct MessagePage {
-    value: Vec<Message>,
-    #[serde(rename = "@odata.nextLink")]
-    next: Option<String>,
-}
 
 #[derive(Deserialize)]
 struct Message {
@@ -119,32 +113,28 @@ impl Message {
 }
 
 fn fetch_messages(client: &Client, token: &str, chat_id: &str, count: u32) -> Result<Vec<Message>> {
-    let mut url = format!(
+    let url = format!(
         "{GRAPH}/chats/{}/messages?$top={}&$orderby=createdDateTime%20desc",
         encode(chat_id),
         count.min(PAGE)
     );
     let mut all = Vec::new();
     let mut seen = HashSet::new();
-    let mut seen_links = HashSet::new();
-    loop {
-        let page: MessagePage = check(client.get(&url).bearer_auth(token).send()?)?.json()?;
+    pages(client, token, url, None, |page: Vec<Message>| {
         // Graph paging can return a message on more than one page; keep the first of each id.
-        for m in page.value {
+        for m in page {
             if seen.insert(m.id.clone()) {
                 all.push(m);
             }
         }
         if all.len() >= count as usize {
-            all.truncate(count as usize);
-            return Ok(all);
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
         }
-        // Stop if Graph repeats a page link, so a paging cycle cannot loop forever.
-        match page.next {
-            Some(n) if seen_links.insert(n.clone()) => url = only_graph(&n)?.to_string(),
-            _ => return Ok(all),
-        }
-    }
+    })?;
+    all.truncate(count as usize);
+    Ok(all)
 }
 
 pub fn read(client: &Client, chat: &str, count: u32) -> Result<()> {

@@ -4,12 +4,13 @@ use serde::Deserialize;
 use std::{
     collections::HashSet,
     fs,
+    ops::ControlFlow,
     path::{Path, PathBuf},
     time::Duration,
 };
 
 use crate::graph::{
-    check, encode, graph_token, one_line, only_graph, plain_to_html, snippet, to_html, GRAPH,
+    check, encode, graph_token, one_line, pages, plain_to_html, snippet, to_html, GRAPH,
 };
 
 // The folder the Teams client uploads chat attachments to; Teams lists the chat's files from it.
@@ -20,13 +21,6 @@ const SIMPLE_UPLOAD_MAX: usize = 250_000_000;
 // Upload-session fragments must be a multiple of 320 KiB; 5 MiB is 16 of them.
 const DRIVE_CHUNK: usize = 5 * 1024 * 1024;
 const UNNAMED: &str = "(unknown)";
-
-#[derive(Deserialize)]
-struct ChatPage {
-    value: Vec<Chat>,
-    #[serde(rename = "@odata.nextLink")]
-    next: Option<String>,
-}
 
 #[derive(Deserialize)]
 struct Chat {
@@ -81,17 +75,12 @@ impl Chat {
 }
 
 fn fetch_chats(client: &Client, token: &str) -> Result<Vec<Chat>> {
-    let mut url = format!("{GRAPH}/me/chats?$top=50&$expand=members");
+    let url = format!("{GRAPH}/me/chats?$top=50&$expand=members");
     let mut chats = Vec::new();
-    let mut seen_links = HashSet::new();
-    loop {
-        let page: ChatPage = check(client.get(&url).bearer_auth(token).send()?)?.json()?;
-        chats.extend(page.value);
-        match page.next {
-            Some(n) if seen_links.insert(n.clone()) => url = only_graph(&n)?.to_string(),
-            _ => break,
-        }
-    }
+    pages(client, token, url, None, |page: Vec<Chat>| {
+        chats.extend(page);
+        ControlFlow::Continue(())
+    })?;
     // Graph paging can return a chat on more than one page; keep the first of each id.
     let mut seen = HashSet::new();
     chats.retain(|c| seen.insert(c.id.clone()));
@@ -142,13 +131,6 @@ struct DriveItem {
     web_dav_url: String,
     #[serde(rename = "eTag")]
     e_tag: String,
-}
-
-#[derive(Deserialize)]
-struct MemberPage {
-    value: Vec<ChatMember>,
-    #[serde(rename = "@odata.nextLink")]
-    next: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -409,17 +391,12 @@ fn get_item(client: &Client, token: &str, id: &str) -> Result<DriveItem> {
 // A member is named by email, or by object id when the chat holds no email for them (some guests).
 fn other_members(client: &Client, token: &str, chat_id: &str) -> Result<Vec<serde_json::Value>> {
     let me = my_id(client, token)?;
-    let mut url = format!("{GRAPH}/chats/{}/members", encode(chat_id));
+    let url = format!("{GRAPH}/chats/{}/members", encode(chat_id));
     let mut members = Vec::new();
-    let mut seen_links = HashSet::new();
-    loop {
-        let page: MemberPage = check(client.get(&url).bearer_auth(token).send()?)?.json()?;
-        members.extend(page.value);
-        match page.next {
-            Some(n) if seen_links.insert(n.clone()) => url = only_graph(&n)?.to_string(),
-            _ => break,
-        }
-    }
+    pages(client, token, url, None, |page: Vec<ChatMember>| {
+        members.extend(page);
+        ControlFlow::Continue(())
+    })?;
     members
         .into_iter()
         .filter(|m| m.user_id.as_deref() != Some(me.as_str()))

@@ -2,18 +2,13 @@ use anyhow::Result;
 use reqwest::blocking::Client;
 use serde::Deserialize;
 use std::collections::HashSet;
+use std::ops::ControlFlow;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::graph::{
-    check, clean, graph_token, local_tz, one_line, only_graph, path_id, plain_to_html, to_html, GRAPH,
+    check, clean, graph_token, local_tz, one_line, pages, path_id, plain_to_html, prefer_tz, to_html,
+    GRAPH,
 };
-
-#[derive(Deserialize)]
-struct EventPage {
-    value: Vec<Event>,
-    #[serde(rename = "@odata.nextLink")]
-    next: Option<String>,
-}
 
 #[derive(Deserialize)]
 struct Event {
@@ -123,25 +118,16 @@ fn when(dt: Option<&str>) -> String {
 
 pub fn list(client: &Client, days: u32) -> Result<()> {
     let token = graph_token(client)?;
-    let tz = local_tz();
     let now = now_secs();
-    let mut url = format!(
+    let url = format!(
         "{GRAPH}/me/calendarView?startDateTime={}&endDateTime={}&$select=subject,start,location,isOnlineMeeting&$orderby=start/dateTime&$top=50",
         epoch_to_iso(now),
         epoch_to_iso(now + i64::from(days) * 86400)
     );
     let mut seen = HashSet::new();
-    let mut seen_links = HashSet::new();
-    loop {
-        let page: EventPage = check(
-            client
-                .get(&url)
-                .bearer_auth(&token)
-                .header("Prefer", format!("outlook.timezone=\"{tz}\""))
-                .send()?,
-        )?
-        .json()?;
-        for e in page.value {
+    let prefer = prefer_tz();
+    pages(client, &token, url, Some(&prefer), |page: Vec<Event>| {
+        for e in page {
             if !seen.insert(e.id.clone()) {
                 continue;
             }
@@ -158,11 +144,8 @@ pub fn list(client: &Client, days: u32) -> Result<()> {
                 e.id
             );
         }
-        match page.next {
-            Some(n) if seen_links.insert(n.clone()) => url = only_graph(&n)?.to_string(),
-            _ => return Ok(()),
-        }
-    }
+        ControlFlow::Continue(())
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -237,7 +220,6 @@ fn email_label(e: Option<&EmailAddress>) -> String {
 
 pub fn show(client: &Client, id: &str) -> Result<()> {
     let token = graph_token(client)?;
-    let tz = local_tz();
     let e: EventDetail = check(
         client
             .get(format!(
@@ -245,7 +227,7 @@ pub fn show(client: &Client, id: &str) -> Result<()> {
                 path_id(id)?
             ))
             .bearer_auth(&token)
-            .header("Prefer", format!("outlook.timezone=\"{tz}\""))
+            .header("Prefer", prefer_tz())
             .send()?,
     )?
     .json()?;

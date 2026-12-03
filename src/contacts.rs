@@ -2,15 +2,9 @@ use anyhow::Result;
 use reqwest::blocking::Client;
 use serde::Deserialize;
 use std::collections::HashSet;
+use std::ops::ControlFlow;
 
-use crate::graph::{check, graph_token, one_line, only_graph, path_id, GRAPH};
-
-#[derive(Deserialize)]
-struct ContactPage {
-    value: Vec<Contact>,
-    #[serde(rename = "@odata.nextLink")]
-    next: Option<String>,
-}
+use crate::graph::{check, graph_token, one_line, pages, path_id, GRAPH};
 
 #[derive(Deserialize)]
 struct Contact {
@@ -32,14 +26,12 @@ struct Email {
 
 pub fn list(client: &Client, count: u32) -> Result<()> {
     let token = graph_token(client)?;
-    let mut url =
+    let url =
         format!("{GRAPH}/me/contacts?$select=displayName,emailAddresses,mobilePhone,businessPhones&$top=50&$orderby=displayName");
     let mut seen = HashSet::new();
-    let mut seen_links = HashSet::new();
     let mut shown = 0u32;
-    loop {
-        let page: ContactPage = check(client.get(&url).bearer_auth(&token).send()?)?.json()?;
-        for c in page.value {
+    pages(client, &token, url, None, |page: Vec<Contact>| {
+        for c in page {
             if !seen.insert(c.id.clone()) {
                 continue;
             }
@@ -63,14 +55,11 @@ pub fn list(client: &Client, count: u32) -> Result<()> {
             );
             shown += 1;
             if shown >= count {
-                return Ok(());
+                return ControlFlow::Break(());
             }
         }
-        match page.next {
-            Some(n) if seen_links.insert(n.clone()) => url = only_graph(&n)?.to_string(),
-            _ => return Ok(()),
-        }
-    }
+        ControlFlow::Continue(())
+    })
 }
 
 pub fn add(

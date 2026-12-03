@@ -1,10 +1,12 @@
 use anyhow::{anyhow, bail, Context, Result};
 use pulldown_cmark::{html, CowStr, Event, Options, Parser};
 use reqwest::blocking::{Client, Response};
-use serde::Deserialize;
+use serde::{de::DeserializeOwned, Deserialize};
 use std::{
+    collections::HashSet,
     fs,
     io::Write,
+    ops::ControlFlow,
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::PathBuf,
     thread,
@@ -135,6 +137,43 @@ pub fn only_graph(url: &str) -> Result<&str> {
     } else {
         bail!("refusing a pagination link that is not on graph.microsoft.com")
     }
+}
+
+#[derive(Deserialize)]
+struct Page<T> {
+    value: Vec<T>,
+    #[serde(rename = "@odata.nextLink")]
+    next: Option<String>,
+}
+
+// Hands each page of a Graph collection to `each` until it breaks or the links run out. A repeated
+// link also ends the walk, so a paging cycle cannot loop forever.
+pub(crate) fn pages<T: DeserializeOwned>(
+    client: &Client,
+    token: &str,
+    mut url: String,
+    prefer: Option<&str>,
+    mut each: impl FnMut(Vec<T>) -> ControlFlow<()>,
+) -> Result<()> {
+    let mut seen_links = HashSet::new();
+    loop {
+        let mut req = client.get(&url).bearer_auth(token);
+        if let Some(p) = prefer {
+            req = req.header("Prefer", p);
+        }
+        let page: Page<T> = check(req.send()?)?.json()?;
+        if each(page.value).is_break() {
+            return Ok(());
+        }
+        match page.next {
+            Some(n) if seen_links.insert(n.clone()) => url = only_graph(&n)?.to_string(),
+            _ => return Ok(()),
+        }
+    }
+}
+
+pub(crate) fn prefer_tz() -> String {
+    format!("outlook.timezone=\"{}\"", local_tz())
 }
 
 // The machine's IANA time zone from the /etc/localtime symlink, which Graph accepts; UTC if unknown.
