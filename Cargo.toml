@@ -1,6 +1,6 @@
 [package]
-name = "natter"
-version = "0.1.0"
+name = "natter-cli"
+version = "0.1.1"
 edition = "2021"
 description = "Microsoft Teams and Outlook (mail, calendar, contacts, tasks) from the command line, as yourself"
 license = "MIT"
@@ -8,6 +8,10 @@ repository = "https://github.com/paddo/natter"
 readme = "README.md"
 keywords = ["microsoft", "teams", "outlook", "graph", "cli"]
 categories = ["command-line-utilities"]
+
+[[bin]]
+name = "natter"
+path = "src/main.rs"
 
 [dependencies]
 anyhow = "1"
