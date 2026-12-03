@@ -1,8 +1,24 @@
 # natter
 
-Microsoft Teams chats and Outlook mail from the command line, as yourself. No bot, no browser automation, no app registration.
+Microsoft Teams and Outlook — chat, mail, calendar, contacts and tasks — from the command line, as yourself. No bot, no browser automation, no app registration.
+
+> natter is an independent, unofficial tool. It is not affiliated with, endorsed by, or supported by Microsoft. It uses your own credentials and acts only as you. Use it in line with your organisation's policies, and at your own risk.
 
 ## Install
+
+From crates.io:
+
+```sh
+cargo install natter
+```
+
+Prebuilt binary (macOS arm64/x86_64, Linux x86_64):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/paddo/natter/main/install.sh | sh
+```
+
+From source:
 
 ```sh
 cargo install --path .
