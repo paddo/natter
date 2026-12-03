@@ -4,7 +4,9 @@ use serde::Deserialize;
 use std::collections::HashSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::graph::{check, graph_token, one_line, only_graph, plain_to_html, to_html, GRAPH};
+use crate::graph::{
+    check, clean, encode, graph_token, local_tz, one_line, only_graph, plain_to_html, to_html, GRAPH,
+};
 
 #[derive(Deserialize)]
 struct EventPage {
@@ -49,6 +51,47 @@ struct OnlineMeeting {
     join_url: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct EventDetail {
+    subject: Option<String>,
+    start: Option<DateTimeTz>,
+    end: Option<DateTimeTz>,
+    location: Option<Location>,
+    organizer: Option<Recipient>,
+    #[serde(default)]
+    attendees: Vec<Attendee>,
+    #[serde(rename = "isOnlineMeeting")]
+    is_online: Option<bool>,
+    #[serde(rename = "onlineMeeting")]
+    online_meeting: Option<OnlineMeeting>,
+    #[serde(rename = "bodyPreview")]
+    body_preview: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Recipient {
+    #[serde(rename = "emailAddress")]
+    email_address: Option<EmailAddress>,
+}
+
+#[derive(Deserialize)]
+struct EmailAddress {
+    name: Option<String>,
+    address: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Attendee {
+    #[serde(rename = "emailAddress")]
+    email_address: Option<EmailAddress>,
+    status: Option<AttendeeStatus>,
+}
+
+#[derive(Deserialize)]
+struct AttendeeStatus {
+    response: Option<String>,
+}
+
 fn now_secs() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -78,24 +121,6 @@ fn epoch_to_iso(secs: i64) -> String {
 fn when(dt: Option<&str>) -> String {
     let dt = dt.unwrap_or_default();
     one_line(dt.get(..16).unwrap_or(dt)).replacen('T', " ", 1)
-}
-
-// The FOCI token has no MailboxSettings scope, so take the zone from the machine's /etc/localtime
-// symlink (an IANA name Graph accepts); fall back to UTC.
-fn tz_from_link(target: &str) -> Option<String> {
-    let zone = target.rsplit_once("zoneinfo/").map(|(_, z)| z)?;
-    let zone = zone
-        .strip_prefix("posix/")
-        .or_else(|| zone.strip_prefix("right/"))
-        .unwrap_or(zone);
-    (!zone.is_empty()).then(|| zone.to_string())
-}
-
-fn local_tz() -> String {
-    std::fs::read_link("/etc/localtime")
-        .ok()
-        .and_then(|p| tz_from_link(&p.to_string_lossy()))
-        .unwrap_or_else(|| "UTC".to_string())
 }
 
 pub fn list(client: &Client, days: u32) -> Result<()> {
@@ -199,6 +224,110 @@ pub fn create(
     Ok(())
 }
 
+fn email_label(e: Option<&EmailAddress>) -> String {
+    match e {
+        Some(a) => {
+            let name = a.name.as_deref().unwrap_or("");
+            let addr = a.address.as_deref().unwrap_or("");
+            if name.is_empty() {
+                one_line(addr)
+            } else {
+                one_line(&format!("{name} <{addr}>"))
+            }
+        }
+        None => String::new(),
+    }
+}
+
+pub fn show(client: &Client, id: &str) -> Result<()> {
+    let token = graph_token(client)?;
+    let tz = local_tz();
+    let e: EventDetail = check(
+        client
+            .get(format!(
+                "{GRAPH}/me/events/{}?$select=subject,start,end,location,organizer,attendees,isOnlineMeeting,onlineMeeting,bodyPreview",
+                encode(id)
+            ))
+            .bearer_auth(&token)
+            .header("Prefer", format!("outlook.timezone=\"{tz}\""))
+            .send()?,
+    )?
+    .json()?;
+    println!("Subject:   {}", one_line(e.subject.as_deref().unwrap_or("(no subject)")));
+    println!(
+        "When:      {} - {}",
+        when(e.start.and_then(|s| s.date_time).as_deref()),
+        when(e.end.and_then(|s| s.date_time).as_deref())
+    );
+    if e.is_online == Some(true) {
+        if let Some(join) = e.online_meeting.and_then(|m| m.join_url) {
+            println!("Join:      {join}");
+        }
+    } else if let Some(loc) = e.location.and_then(|l| l.display_name) {
+        println!("Location:  {}", one_line(&loc));
+    }
+    println!("Organizer: {}", email_label(e.organizer.and_then(|o| o.email_address).as_ref()));
+    for a in &e.attendees {
+        println!(
+            "Attendee:  {}  [{}]",
+            email_label(a.email_address.as_ref()),
+            a.status.as_ref().and_then(|s| s.response.as_deref()).unwrap_or("none")
+        );
+    }
+    let body = e.body_preview.unwrap_or_default();
+    if !body.trim().is_empty() {
+        println!("\n{}", clean(&body));
+    }
+    Ok(())
+}
+
+pub fn cancel(client: &Client, id: &str, comment: Option<&str>) -> Result<()> {
+    let token = graph_token(client)?;
+    let mut body = serde_json::json!({});
+    if let Some(c) = comment {
+        body["comment"] = serde_json::json!(c);
+    }
+    check(
+        client
+            .post(format!("{GRAPH}/me/events/{}/cancel", encode(id)))
+            .bearer_auth(&token)
+            .json(&body)
+            .send()?,
+    )?;
+    println!("Cancelled.");
+    Ok(())
+}
+
+// response is the Graph action segment: accept, decline or tentativelyAccept.
+pub fn respond(client: &Client, id: &str, response: &str, comment: Option<&str>, notify: bool) -> Result<()> {
+    let token = graph_token(client)?;
+    let mut body = serde_json::json!({ "sendResponse": notify });
+    if let Some(c) = comment {
+        body["comment"] = serde_json::json!(c);
+    }
+    check(
+        client
+            .post(format!("{GRAPH}/me/events/{}/{response}", encode(id)))
+            .bearer_auth(&token)
+            .json(&body)
+            .send()?,
+    )?;
+    println!("Responded: {response}.");
+    Ok(())
+}
+
+pub fn delete(client: &Client, id: &str) -> Result<()> {
+    let token = graph_token(client)?;
+    check(
+        client
+            .delete(format!("{GRAPH}/me/events/{}", encode(id)))
+            .bearer_auth(&token)
+            .send()?,
+    )?;
+    println!("Deleted.");
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -207,24 +336,6 @@ mod tests {
     fn epoch_to_iso_matches_known_instant() {
         assert_eq!(epoch_to_iso(1_700_000_000), "2023-11-14T22:13:20Z");
         assert_eq!(epoch_to_iso(0), "1970-01-01T00:00:00Z");
-    }
-
-    #[test]
-    fn tz_from_link_reads_iana_name() {
-        assert_eq!(
-            tz_from_link("/var/db/timezone/zoneinfo/Australia/Sydney").as_deref(),
-            Some("Australia/Sydney")
-        );
-        assert_eq!(
-            tz_from_link("/usr/share/zoneinfo/posix/Europe/Paris").as_deref(),
-            Some("Europe/Paris")
-        );
-        assert_eq!(
-            tz_from_link("/mnt/zoneinfo/usr/share/zoneinfo/Asia/Tokyo").as_deref(),
-            Some("Asia/Tokyo")
-        );
-        assert_eq!(tz_from_link("/x/zoneinfo/"), None);
-        assert_eq!(tz_from_link("/etc/localtime"), None);
     }
 
     #[test]

@@ -37,6 +37,22 @@ natter cal list --days 7                             # upcoming events with thei
 natter cal create --subject "Sync" \
   --start 2026-12-05T14:00:00 --end 2026-12-05T14:30:00 \
   --attendee a@b.com --online                        # repeat --attendee; --online adds a Teams link
+natter cal show <event-id>                           # one event's details and join link
+natter cal respond <event-id> accept                 # accept | decline | tentative; --comment, --no-notify
+natter cal cancel <event-id> --comment "..."         # organizer cancels and notifies attendees
+natter cal delete <event-id>                         # remove it from your calendar
+
+# Outlook contacts
+natter contacts list -n 50                           # your contacts with their ids
+natter contacts add --name "Jo Bloggs" --email jo@b.com --phone "+61 400 000 000"
+natter contacts delete <contact-id>
+
+# Microsoft To Do
+natter task lists                                    # your task lists
+natter task list                                     # default list; --list "Name" for another
+natter task add "Buy milk" --due 2026-12-10T17:00:00 # --list targets a non-default list
+natter task done <task-id>                           # mark complete
+natter task delete <task-id>                          # remove
 ```
 
 `login` opens a device-code sign-in and stores the refresh token in `~/.config/natter/refresh_token` (file mode 0600). A chat is matched by a case-insensitive substring of its name, and a name equal to one chat's whole name picks that chat even when it is part of others; a value starting with `19:` and containing `@` is treated as a chat id.
@@ -45,7 +61,9 @@ natter cal create --subject "Sync" \
 
 Message bodies (Teams `send`, mail `send` and `reply`, calendar `create`) are rendered from Markdown, so ```code``` fences keep their whitespace, and `**bold**`, lists and links format. Pass `--plain` to send the text as typed.
 
-`cal list` shows events in the machine's time zone. `cal create` invites each `--attendee` by email, and `--online` makes it a Teams meeting with a join link; times take the machine's time zone (from `/etc/localtime`) unless you pass `--tz`.
+`cal list` shows events in the machine's time zone. `cal create` invites each `--attendee` by email, and `--online` makes it a Teams meeting with a join link; times take the machine's time zone (from `/etc/localtime`) unless you pass `--tz`. `cal respond`, `cancel` and `delete` act on an event by id.
+
+`contacts` and `task` work your Outlook contacts and Microsoft To Do. A task list is matched by a case-insensitive substring of its name, or defaults to your default list; `task done` and `task delete` take a task id from `task list`.
 
 ## How the auth works
 
@@ -54,7 +72,7 @@ Microsoft Graph is the supported API for Teams and mail, but many tenants requir
 natter reaches Graph without that consent, by borrowing consent the Teams client already has:
 
 1. A device-code sign-in against the first-party Teams client asks only for a Teams-native scope. That scope is already consented in the tenant, so no admin approval is prompted. The token returned is a [FOCI](https://github.com/secureworks/family-of-client-ids-research) family refresh token.
-2. That refresh token is redeemed against a second first-party client for a Graph-audience token. FOCI carries the Teams client's existing consent onto Graph, so the issued token holds `Chat.ReadWrite`, `Mail.ReadWrite`, `Mail.Send`, `Files.ReadWrite.All` and `Calendars.ReadWrite`.
+2. That refresh token is redeemed against a second first-party client for a Graph-audience token. FOCI carries the Teams client's existing consent onto Graph, so the issued token holds `Chat.ReadWrite`, `Mail.ReadWrite`, `Mail.Send`, `Files.ReadWrite.All`, `Calendars.ReadWrite`, `Contacts.ReadWrite` and `Tasks.ReadWrite`.
 
 Each redeem rotates the refresh token, so the sign-in lasts until the refresh token expires or is revoked.
 

@@ -15,7 +15,7 @@ const TEAMS_CLIENT: &str = "1fec8e78-bce4-4aaf-ab1b-5451cc387264";
 const OFFICE_CLIENT: &str = "d3590ed6-52b3-4102-aeff-aad2292ab01c";
 const AUTHORITY: &str = "https://login.microsoftonline.com/organizations/oauth2/v2.0";
 const NATIVE_SCOPE: &str = "offline_access openid profile https://api.spaces.skype.com/.default";
-const GRAPH_SCOPE: &str = "https://graph.microsoft.com/Chat.ReadWrite https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send https://graph.microsoft.com/Files.ReadWrite.All https://graph.microsoft.com/Calendars.ReadWrite offline_access";
+const GRAPH_SCOPE: &str = "https://graph.microsoft.com/Chat.ReadWrite https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send https://graph.microsoft.com/Files.ReadWrite.All https://graph.microsoft.com/Calendars.ReadWrite https://graph.microsoft.com/Contacts.ReadWrite https://graph.microsoft.com/Tasks.ReadWrite offline_access";
 
 pub const GRAPH: &str = "https://graph.microsoft.com/v1.0";
 
@@ -123,6 +123,24 @@ pub fn only_graph(url: &str) -> Result<&str> {
     } else {
         bail!("refusing a pagination link that is not on graph.microsoft.com")
     }
+}
+
+// The machine's IANA time zone from the /etc/localtime symlink, which Graph accepts; UTC if unknown.
+// The FOCI token has no MailboxSettings scope, so the mailbox zone is out of reach.
+pub(crate) fn local_tz() -> String {
+    fs::read_link("/etc/localtime")
+        .ok()
+        .and_then(|p| tz_from_link(&p.to_string_lossy()))
+        .unwrap_or_else(|| "UTC".to_string())
+}
+
+pub(crate) fn tz_from_link(target: &str) -> Option<String> {
+    let zone = target.rsplit_once("zoneinfo/").map(|(_, z)| z)?;
+    let zone = zone
+        .strip_prefix("posix/")
+        .or_else(|| zone.strip_prefix("right/"))
+        .unwrap_or(zone);
+    (!zone.is_empty()).then(|| zone.to_string())
 }
 
 // Render a message body from Markdown so code fences keep their whitespace and formatting shows.
@@ -290,6 +308,24 @@ mod tests {
     #[test]
     fn plain_to_html_escapes_and_breaks() {
         assert_eq!(plain_to_html("a & <b>\nc"), "a &amp; &lt;b><br>c");
+    }
+
+    #[test]
+    fn tz_from_link_reads_iana_name() {
+        assert_eq!(
+            tz_from_link("/var/db/timezone/zoneinfo/Australia/Sydney").as_deref(),
+            Some("Australia/Sydney")
+        );
+        assert_eq!(
+            tz_from_link("/usr/share/zoneinfo/posix/Europe/Paris").as_deref(),
+            Some("Europe/Paris")
+        );
+        assert_eq!(
+            tz_from_link("/mnt/zoneinfo/usr/share/zoneinfo/Asia/Tokyo").as_deref(),
+            Some("Asia/Tokyo")
+        );
+        assert_eq!(tz_from_link("/x/zoneinfo/"), None);
+        assert_eq!(tz_from_link("/etc/localtime"), None);
     }
 
     #[test]
