@@ -109,8 +109,11 @@ pub(crate) fn unsafe_char(c: char) -> bool {
     c.is_control()
         || c == '\u{2028}'
         || c == '\u{2029}'
+        || c == '\u{061c}'
+        || ('\u{200b}'..='\u{200f}').contains(&c)
         || ('\u{202a}'..='\u{202e}').contains(&c)
         || ('\u{2066}'..='\u{2069}').contains(&c)
+        || c == '\u{feff}'
 }
 
 // Other people control subjects, names, topics and bodies, so strip control and bidi characters
@@ -137,6 +140,9 @@ pub fn only_graph(url: &str) -> Result<&str> {
 // The machine's IANA time zone from the /etc/localtime symlink, which Graph accepts; UTC if unknown.
 // The FOCI token has no MailboxSettings scope, so the mailbox zone is out of reach.
 pub(crate) fn local_tz() -> String {
+    if let Some(tz) = std::env::var("TZ").ok().filter(|t| !t.is_empty() && t != ":") {
+        return tz.trim_start_matches(':').to_string();
+    }
     fs::read_link("/etc/localtime")
         .ok()
         .and_then(|p| tz_from_link(&p.to_string_lossy()))
@@ -190,7 +196,7 @@ fn token_post(client: &Client, params: &[(&str, &str)]) -> Result<TokenResponse>
     let status = resp.status();
     let body = resp.text()?;
     serde_json::from_str(&body)
-        .map_err(|_| anyhow!("token endpoint returned {status}: {}", snippet(&body)))
+        .map_err(|_| anyhow!("token endpoint returned {status} with an unexpected body"))
 }
 
 pub fn check(resp: Response) -> Result<Response> {
@@ -341,6 +347,11 @@ mod tests {
     #[test]
     fn one_line_drops_line_and_paragraph_separators() {
         assert_eq!(one_line("a\u{2028}b\u{2029}c"), "abc");
+    }
+
+    #[test]
+    fn one_line_drops_bidi_and_zero_width() {
+        assert_eq!(one_line("a\u{200e}b\u{200f}c\u{061c}d\u{200b}e\u{feff}f"), "abcdef");
     }
 
     #[test]

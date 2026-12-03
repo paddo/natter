@@ -256,6 +256,9 @@ enum MailCmd {
 }
 
 fn main() -> Result<()> {
+    // Rust ignores SIGPIPE, so a closed stdout makes println! panic after the work is done; restore
+    // the default so a broken pipe exits quietly instead.
+    unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
     let cmd = Cli::parse().cmd;
     let client = Client::builder()
         .timeout(Duration::from_secs(30))

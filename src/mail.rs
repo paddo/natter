@@ -4,8 +4,10 @@ use reqwest::blocking::Client;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
+    collections::HashSet,
     fs::{self, OpenOptions},
     io::Write,
+    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -94,6 +96,7 @@ pub fn list(client: &Client, folder: &str, count: u32) -> Result<()> {
         path_id(folder)?
     );
     let mut shown = 0;
+    let mut seen_links = HashSet::new();
     loop {
         let page: MessageList = check(client.get(&url).bearer_auth(&token).send()?)?.json()?;
         for m in page.value {
@@ -114,8 +117,8 @@ pub fn list(client: &Client, folder: &str, count: u32) -> Result<()> {
             }
         }
         match page.next {
-            Some(n) => url = only_graph(&n)?.to_string(),
-            None => return Ok(()),
+            Some(n) if seen_links.insert(n.clone()) => url = only_graph(&n)?.to_string(),
+            _ => return Ok(()),
         }
     }
 }
@@ -348,12 +351,13 @@ fn fetch_attachments(client: &Client, token: &str, id: &str) -> Result<Vec<Attac
         path_id(id)?
     );
     let mut all = Vec::new();
+    let mut seen_links = HashSet::new();
     loop {
         let page: AttachmentList = check(client.get(&url).bearer_auth(token).send()?)?.json()?;
         all.extend(page.value);
         match page.next {
-            Some(n) => url = only_graph(&n)?.to_string(),
-            None => return Ok(all),
+            Some(n) if seen_links.insert(n.clone()) => url = only_graph(&n)?.to_string(),
+            _ => return Ok(all),
         }
     }
 }
@@ -421,7 +425,7 @@ pub fn create_unique(dir: &Path, name: &str) -> Result<(PathBuf, fs::File)> {
             (_, Some(e)) => dir.join(format!("{stem} ({i}).{e}")),
             (_, None) => dir.join(format!("{stem} ({i})")),
         };
-        match OpenOptions::new().write(true).create_new(true).open(&candidate) {
+        match OpenOptions::new().write(true).create_new(true).mode(0o600).open(&candidate) {
             Ok(file) => return Ok((candidate, file)),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => {
@@ -468,7 +472,11 @@ pub fn download(client: &Client, id: &str, attachment: Option<&str>, out: &Path)
         .bytes()?;
         let name = safe_name(a.name.as_deref(), &format!("attachment-{n}"));
         let (path, mut file) = create_unique(out, &name)?;
-        file.write_all(&bytes)?;
+        if let Err(e) = file.write_all(&bytes) {
+            drop(file);
+            let _ = fs::remove_file(&path);
+            return Err(e).with_context(|| format!("writing {}", one_line(&path.display().to_string())));
+        }
         println!("{}  ({} bytes)", one_line(&path.display().to_string()), bytes.len());
     }
     if !matched {
