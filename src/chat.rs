@@ -83,12 +83,13 @@ impl Chat {
 fn fetch_chats(client: &Client, token: &str) -> Result<Vec<Chat>> {
     let mut url = format!("{GRAPH}/me/chats?$top=50&$expand=members");
     let mut chats = Vec::new();
+    let mut seen_links = HashSet::new();
     loop {
         let page: ChatPage = check(client.get(&url).bearer_auth(token).send()?)?.json()?;
         chats.extend(page.value);
         match page.next {
-            Some(n) => url = only_graph(&n)?.to_string(),
-            None => break,
+            Some(n) if seen_links.insert(n.clone()) => url = only_graph(&n)?.to_string(),
+            _ => break,
         }
     }
     // Graph paging can return a chat on more than one page; keep the first of each id.
@@ -406,12 +407,13 @@ fn other_members(client: &Client, token: &str, chat_id: &str) -> Result<Vec<serd
     let me = my_id(client, token)?;
     let mut url = format!("{GRAPH}/chats/{}/members", encode(chat_id));
     let mut members = Vec::new();
+    let mut seen_links = HashSet::new();
     loop {
         let page: MemberPage = check(client.get(&url).bearer_auth(token).send()?)?.json()?;
         members.extend(page.value);
         match page.next {
-            Some(n) => url = only_graph(&n)?.to_string(),
-            None => break,
+            Some(n) if seen_links.insert(n.clone()) => url = only_graph(&n)?.to_string(),
+            _ => break,
         }
     }
     members

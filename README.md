@@ -45,7 +45,7 @@ natter cal create --subject "Sync" \
 
 Message bodies (Teams `send`, mail `send` and `reply`, calendar `create`) are rendered from Markdown, so ```code``` fences keep their whitespace, and `**bold**`, lists and links format. Pass `--plain` to send the text as typed.
 
-`cal list` shows events in your mailbox time zone. `cal create` invites each `--attendee` by email, and `--online` makes it a Teams meeting with a join link; times take your mailbox time zone unless you pass `--tz`.
+`cal list` shows events in the machine's time zone. `cal create` invites each `--attendee` by email, and `--online` makes it a Teams meeting with a join link; times take the machine's time zone (from `/etc/localtime`) unless you pass `--tz`.
 
 ## How the auth works
 

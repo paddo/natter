@@ -1,6 +1,7 @@
 use anyhow::Result;
 use reqwest::blocking::Client;
 use serde::Deserialize;
+use std::collections::HashSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::graph::{check, graph_token, one_line, only_graph, plain_to_html, to_html, GRAPH};
@@ -82,7 +83,12 @@ fn when(dt: Option<&str>) -> String {
 // The FOCI token has no MailboxSettings scope, so take the zone from the machine's /etc/localtime
 // symlink (an IANA name Graph accepts); fall back to UTC.
 fn tz_from_link(target: &str) -> Option<String> {
-    target.split("zoneinfo/").nth(1).map(|z| z.to_string())
+    let zone = target.rsplit_once("zoneinfo/").map(|(_, z)| z)?;
+    let zone = zone
+        .strip_prefix("posix/")
+        .or_else(|| zone.strip_prefix("right/"))
+        .unwrap_or(zone);
+    (!zone.is_empty()).then(|| zone.to_string())
 }
 
 fn local_tz() -> String {
@@ -101,6 +107,8 @@ pub fn list(client: &Client, days: u32) -> Result<()> {
         epoch_to_iso(now),
         epoch_to_iso(now + i64::from(days) * 86400)
     );
+    let mut seen = HashSet::new();
+    let mut seen_links = HashSet::new();
     loop {
         let page: EventPage = check(
             client
@@ -111,6 +119,9 @@ pub fn list(client: &Client, days: u32) -> Result<()> {
         )?
         .json()?;
         for e in page.value {
+            if !seen.insert(e.id.clone()) {
+                continue;
+            }
             let tag = if e.is_online == Some(true) {
                 "online".to_string()
             } else {
@@ -125,8 +136,8 @@ pub fn list(client: &Client, days: u32) -> Result<()> {
             );
         }
         match page.next {
-            Some(n) => url = only_graph(&n)?.to_string(),
-            None => return Ok(()),
+            Some(n) if seen_links.insert(n.clone()) => url = only_graph(&n)?.to_string(),
+            _ => return Ok(()),
         }
     }
 }
@@ -180,8 +191,10 @@ pub fn create(
     )?
     .json()?;
     println!("Created.{}", created.web_link.map(|l| format!(" {l}")).unwrap_or_default());
-    if let Some(join) = created.online_meeting.and_then(|m| m.join_url) {
-        println!("Join: {join}");
+    match created.online_meeting.and_then(|m| m.join_url) {
+        Some(join) => println!("Join: {join}"),
+        None if online => eprintln!("warning: an online meeting was requested but Graph returned no join link"),
+        None => {}
     }
     Ok(())
 }
@@ -202,6 +215,15 @@ mod tests {
             tz_from_link("/var/db/timezone/zoneinfo/Australia/Sydney").as_deref(),
             Some("Australia/Sydney")
         );
+        assert_eq!(
+            tz_from_link("/usr/share/zoneinfo/posix/Europe/Paris").as_deref(),
+            Some("Europe/Paris")
+        );
+        assert_eq!(
+            tz_from_link("/mnt/zoneinfo/usr/share/zoneinfo/Asia/Tokyo").as_deref(),
+            Some("Asia/Tokyo")
+        );
+        assert_eq!(tz_from_link("/x/zoneinfo/"), None);
         assert_eq!(tz_from_link("/etc/localtime"), None);
     }
 

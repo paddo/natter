@@ -85,7 +85,7 @@ enum CalCmd {
         location: Option<String>,
         #[arg(long)]
         body: Option<String>,
-        /// Windows or IANA time zone; defaults to your mailbox time zone
+        /// Windows or IANA time zone; defaults to the machine's time zone
         #[arg(long)]
         tz: Option<String>,
         /// treat the body as plain text instead of Markdown

@@ -126,6 +126,7 @@ fn fetch_messages(client: &Client, token: &str, chat_id: &str, count: u32) -> Re
     );
     let mut all = Vec::new();
     let mut seen = HashSet::new();
+    let mut seen_links = HashSet::new();
     loop {
         let page: MessagePage = check(client.get(&url).bearer_auth(token).send()?)?.json()?;
         // Graph paging can return a message on more than one page; keep the first of each id.
@@ -138,9 +139,10 @@ fn fetch_messages(client: &Client, token: &str, chat_id: &str, count: u32) -> Re
             all.truncate(count as usize);
             return Ok(all);
         }
+        // Stop if Graph repeats a page link, so a paging cycle cannot loop forever.
         match page.next {
-            Some(n) => url = only_graph(&n)?.to_string(),
-            None => return Ok(all),
+            Some(n) if seen_links.insert(n.clone()) => url = only_graph(&n)?.to_string(),
+            _ => return Ok(all),
         }
     }
 }
