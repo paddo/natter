@@ -1,6 +1,10 @@
+mod calendar;
 mod chat;
+mod contacts;
 mod graph;
 mod mail;
+mod messages;
+mod tasks;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -24,14 +28,175 @@ enum Cmd {
     Send {
         chat: String,
         message: String,
+        /// upload a file to your OneDrive, share it with the chat and attach it; repeat for more
+        #[arg(long = "attach")]
+        attach: Vec<PathBuf>,
         /// send as plain text instead of rendering Markdown
         #[arg(long)]
         plain: bool,
+    },
+    /// Show a chat's recent messages, oldest first, with each message's id
+    Read {
+        chat: String,
+        #[arg(short = 'n', long, default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..))]
+        count: u32,
+    },
+    /// Download the files and images of one chat message, by the id `read` shows
+    Download {
+        chat: String,
+        message: String,
+        #[arg(long, default_value = ".")]
+        out: PathBuf,
     },
     /// Outlook mail
     Mail {
         #[command(subcommand)]
         cmd: MailCmd,
+    },
+    /// Outlook calendar
+    Cal {
+        #[command(subcommand)]
+        cmd: CalCmd,
+    },
+    /// Outlook contacts
+    Contacts {
+        #[command(subcommand)]
+        cmd: ContactCmd,
+    },
+    /// Microsoft To Do tasks
+    Task {
+        #[command(subcommand)]
+        cmd: TaskCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum CalCmd {
+    /// List upcoming events
+    List {
+        #[arg(long, default_value_t = 7, value_parser = clap::value_parser!(u32).range(1..))]
+        days: u32,
+    },
+    /// Create an event and invite attendees
+    Create {
+        #[arg(long)]
+        subject: String,
+        /// local start, e.g. 2026-12-05T14:00:00
+        #[arg(long)]
+        start: String,
+        /// local end, e.g. 2026-12-05T14:30:00
+        #[arg(long)]
+        end: String,
+        /// invite an attendee by email; repeat for more
+        #[arg(long = "attendee")]
+        attendee: Vec<String>,
+        /// make it a Teams online meeting with a join link
+        #[arg(long)]
+        online: bool,
+        #[arg(long)]
+        location: Option<String>,
+        #[arg(long)]
+        body: Option<String>,
+        /// Windows or IANA time zone; defaults to the machine's time zone
+        #[arg(long)]
+        tz: Option<String>,
+        /// treat the body as plain text instead of Markdown
+        #[arg(long)]
+        plain: bool,
+    },
+    /// Show one event's details by id
+    Show { id: String },
+    /// Cancel an event you organize; notifies attendees
+    Cancel {
+        id: String,
+        #[arg(long)]
+        comment: Option<String>,
+    },
+    /// Respond to an event invite
+    Respond {
+        id: String,
+        #[arg(value_enum)]
+        response: Response,
+        #[arg(long)]
+        comment: Option<String>,
+        /// do not send a response to the organizer
+        #[arg(long = "no-notify")]
+        no_notify: bool,
+    },
+    /// Delete an event; deleting a meeting you organize cancels it for attendees
+    Delete { id: String },
+}
+
+#[derive(Clone, clap::ValueEnum)]
+enum Response {
+    Accept,
+    Decline,
+    Tentative,
+}
+
+impl Response {
+    fn action(&self) -> &'static str {
+        match self {
+            Response::Accept => "accept",
+            Response::Decline => "decline",
+            Response::Tentative => "tentativelyAccept",
+        }
+    }
+}
+
+#[derive(Subcommand)]
+enum ContactCmd {
+    /// List your contacts
+    List {
+        #[arg(short = 'n', long, default_value_t = 50, value_parser = clap::value_parser!(u32).range(1..))]
+        count: u32,
+    },
+    /// Add a contact
+    Add {
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        given: Option<String>,
+        #[arg(long)]
+        surname: Option<String>,
+        #[arg(long = "email")]
+        email: Vec<String>,
+        #[arg(long = "phone")]
+        phone: Vec<String>,
+    },
+    /// Delete a contact by id
+    Delete { id: String },
+}
+
+#[derive(Subcommand)]
+enum TaskCmd {
+    /// List your task lists
+    Lists,
+    /// List tasks in a list; defaults to your default list
+    List {
+        #[arg(long)]
+        list: Option<String>,
+    },
+    /// Add a task
+    Add {
+        title: String,
+        #[arg(long)]
+        list: Option<String>,
+        /// due date-time, e.g. 2026-12-10T17:00:00
+        #[arg(long)]
+        due: Option<String>,
+    },
+    /// Mark a task complete by id
+    Done {
+        id: String,
+        #[arg(long)]
+        list: Option<String>,
+    },
+    /// Delete a task by id
+    Delete {
+        id: String,
+        #[arg(long)]
+        list: Option<String>,
     },
 }
 
@@ -100,7 +265,9 @@ fn main() -> Result<()> {
     match cmd {
         Cmd::Login => graph::login(&client),
         Cmd::Chats => chat::chats(&client),
-        Cmd::Send { chat, message, plain } => chat::send(&client, &chat, &message, plain),
+        Cmd::Send { chat, message, attach, plain } => chat::send(&client, &chat, &message, &attach, plain),
+        Cmd::Read { chat, count } => messages::read(&client, &chat, count),
+        Cmd::Download { chat, message, out } => messages::download(&client, &chat, &message, &out),
         Cmd::Mail { cmd } => match cmd {
             MailCmd::List { folder, count } => mail::list(&client, &folder, count),
             MailCmd::Read { id } => mail::read(&client, &id),
@@ -114,6 +281,58 @@ fn main() -> Result<()> {
             MailCmd::Download { id, attachment, out } => {
                 mail::download(&client, &id, attachment.as_deref(), &out)
             }
+        },
+        Cmd::Cal { cmd } => match cmd {
+            CalCmd::List { days } => calendar::list(&client, days),
+            CalCmd::Create {
+                subject,
+                start,
+                end,
+                attendee,
+                online,
+                location,
+                body,
+                tz,
+                plain,
+            } => calendar::create(
+                &client,
+                &subject,
+                &start,
+                &end,
+                &attendee,
+                online,
+                location.as_deref(),
+                body.as_deref(),
+                plain,
+                tz.as_deref(),
+            ),
+            CalCmd::Show { id } => calendar::show(&client, &id),
+            CalCmd::Cancel { id, comment } => calendar::cancel(&client, &id, comment.as_deref()),
+            CalCmd::Respond { id, response, comment, no_notify } => {
+                calendar::respond(&client, &id, response.action(), comment.as_deref(), !no_notify)
+            }
+            CalCmd::Delete { id } => calendar::delete(&client, &id),
+        },
+        Cmd::Contacts { cmd } => match cmd {
+            ContactCmd::List { count } => contacts::list(&client, count),
+            ContactCmd::Add { name, given, surname, email, phone } => contacts::add(
+                &client,
+                name.as_deref(),
+                given.as_deref(),
+                surname.as_deref(),
+                &email,
+                &phone,
+            ),
+            ContactCmd::Delete { id } => contacts::delete(&client, &id),
+        },
+        Cmd::Task { cmd } => match cmd {
+            TaskCmd::Lists => tasks::lists(&client),
+            TaskCmd::List { list } => tasks::list(&client, list.as_deref()),
+            TaskCmd::Add { title, list, due } => {
+                tasks::add(&client, &title, list.as_deref(), due.as_deref())
+            }
+            TaskCmd::Done { id, list } => tasks::done(&client, &id, list.as_deref()),
+            TaskCmd::Delete { id, list } => tasks::delete(&client, &id, list.as_deref()),
         },
     }
 }

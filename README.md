@@ -17,7 +17,10 @@ natter login                          # sign in once with a device code
 
 # Teams
 natter chats                          # list your chats with their ids
+natter read "Release Chat" -n 50      # the last 50 messages, oldest first, each with its #id
+natter download "Release Chat" 1700000000000 --out ./dir   # that message's files and pasted images
 natter send "Release Chat" "ship it"  # match a chat by name, or pass a chat id
+natter send "Release Chat" "notes" --attach notes.pdf   # repeat --attach for more files
 
 # Outlook mail
 natter mail list -n 20                              # recent inbox messages with their ids
@@ -28,11 +31,39 @@ natter mail send --to a@b.com --cc c@d.com \
 natter mail reply <message-id> --body "thanks"      # --all for reply-all; --attach to include a file
 natter mail attachments <message-id>                # list attachments with their ids
 natter mail download <message-id> --out ./dir       # all attachments; --attachment <id> for one
+
+# Outlook calendar
+natter cal list --days 7                             # upcoming events with their ids
+natter cal create --subject "Sync" \
+  --start 2026-12-05T14:00:00 --end 2026-12-05T14:30:00 \
+  --attendee a@b.com --online                        # repeat --attendee; --online adds a Teams link
+natter cal show <event-id>                           # one event's details and join link
+natter cal respond <event-id> accept                 # accept | decline | tentative; --comment, --no-notify
+natter cal cancel <event-id> --comment "..."         # organizer cancels and notifies attendees
+natter cal delete <event-id>                         # delete; cancels an organized meeting for attendees
+
+# Outlook contacts
+natter contacts list -n 50                           # your contacts with their ids
+natter contacts add --name "Jo Bloggs" --email jo@b.com --phone "+61 400 000 000"
+natter contacts delete <contact-id>
+
+# Microsoft To Do
+natter task lists                                    # your task lists
+natter task list                                     # default list; --list "Name" for another
+natter task add "Buy milk" --due 2026-12-10T17:00:00 # --list targets a non-default list
+natter task done <task-id>                           # mark complete
+natter task delete <task-id>                          # remove
 ```
 
-`login` opens a device-code sign-in and stores the refresh token in `~/.config/natter/refresh_token` (file mode 0600). A chat is matched by a case-insensitive substring of its name; a value starting with `19:` and containing `@` is treated as a chat id. Attachments at or above 3 MB upload through a Graph upload session.
+`login` opens a device-code sign-in and stores the refresh token in `~/.config/natter/refresh_token` (file mode 0600). A chat is matched by a case-insensitive substring of its name, and a name equal to one chat's whole name picks that chat even when it is part of others; a value starting with `19:` and containing `@` is treated as a chat id.
 
-Message bodies (Teams `send`, mail `send` and `reply`) are rendered from Markdown, so ```code``` fences keep their whitespace, and `**bold**`, lists and links format. Pass `--plain` to send the text as typed.
+`read` prints each message's UTC time, sender and id, the text converted from Teams' HTML, a reply's quoted preview as `> `, and `[file] name`, `[image]` or `[card]` for what it carries. System events show in brackets, such as `[call ended]`. `download` saves a message's shared files, fetched from the sender's OneDrive or SharePoint through Graph's shares API, and its pasted images. A name that is taken gets a numbered copy. A meeting chat you are not on the roster of answers 403. Meeting recordings and transcripts need a scope natter does not have. Mail attachments at or above 3 MB upload through a Graph upload session. A Teams attachment uploads to your OneDrive `Microsoft Teams Chat Files` folder, as the Teams client does, and is shared read-only with the other chat members; a name clash gets a numbered copy rather than overwriting.
+
+Message bodies (Teams `send`, mail `send` and `reply`, calendar `create`) are rendered from Markdown, so ```code``` fences keep their whitespace, and `**bold**`, lists and links format. Pass `--plain` to send the text as typed.
+
+`cal list` shows events in the machine's time zone. `cal create` invites each `--attendee` by email, and `--online` makes it a Teams meeting with a join link; times take the machine's time zone (from `/etc/localtime`) unless you pass `--tz`. `cal respond`, `cancel` and `delete` act on an event by id.
+
+`contacts` and `task` work your Outlook contacts and Microsoft To Do. A task list is matched by a case-insensitive substring of its name, or defaults to your default list; `task done` and `task delete` take a task id from `task list`.
 
 ## How the auth works
 
@@ -41,7 +72,7 @@ Microsoft Graph is the supported API for Teams and mail, but many tenants requir
 natter reaches Graph without that consent, by borrowing consent the Teams client already has:
 
 1. A device-code sign-in against the first-party Teams client asks only for a Teams-native scope. That scope is already consented in the tenant, so no admin approval is prompted. The token returned is a [FOCI](https://github.com/secureworks/family-of-client-ids-research) family refresh token.
-2. That refresh token is redeemed against a second first-party client for a Graph-audience token. FOCI carries the Teams client's existing consent onto Graph, so the issued token holds `Chat.ReadWrite`, `Mail.ReadWrite` and `Mail.Send`.
+2. That refresh token is redeemed against a second first-party client for a Graph-audience token. FOCI carries the Teams client's existing consent onto Graph, so the issued token holds `Chat.ReadWrite`, `Mail.ReadWrite`, `Mail.Send`, `Files.ReadWrite.All`, `Calendars.ReadWrite`, `Contacts.ReadWrite` and `Tasks.ReadWrite`.
 
 Each redeem rotates the refresh token, so the sign-in lasts until the refresh token expires or is revoked.
 
@@ -49,6 +80,8 @@ Each redeem rotates the refresh token, so the sign-in lasts until the refresh to
 
 - The Graph endpoints are documented and supported. The FOCI auth bridge relies on undocumented first-party client behaviour, which Microsoft can change or close at any time.
 - This acts as you, with your own credentials, on your own account. It is not a way around another tenant's policy, and it does not grant access you do not already have in the Teams and Outlook clients.
+- The Graph token carries `Files.ReadWrite.All`, so it reaches all your OneDrive and SharePoint files, not only Teams and mail. A tenant that restricts any requested scope breaks the commands that need it.
+- The refresh token in `~/.config/natter/refresh_token` is a bearer credential; anyone who reads it can act as you until it expires or is revoked. A redeem issues a new refresh token but does not revoke the old one, so revoke a leaked sign-in from your account's security settings.
 
 ## License
 

@@ -10,7 +10,10 @@ use std::{
     time::Duration,
 };
 
-use crate::graph::{check, clean, encode, graph_token, one_line, only_graph, plain_to_html, snippet, to_html, GRAPH};
+use crate::graph::{
+    check, clean, encode, graph_token, one_line, only_graph, path_id, plain_to_html, snippet, to_html,
+    GRAPH,
+};
 
 // Graph adds an attachment under 3 MB inline; at or above it the upload-session flow is required.
 const SMALL_ATTACH_LIMIT: u64 = 3 * 1024 * 1024;
@@ -88,7 +91,7 @@ pub fn list(client: &Client, folder: &str, count: u32) -> Result<()> {
     let per = count.clamp(1, 1000);
     let mut url = format!(
         "{GRAPH}/me/mailFolders/{}/messages?$top={per}&$select=id,subject,receivedDateTime,from,isRead,hasAttachments&$orderby=receivedDateTime%20desc",
-        encode(folder)
+        path_id(folder)?
     );
     let mut shown = 0;
     loop {
@@ -161,7 +164,7 @@ pub fn read(client: &Client, id: &str) -> Result<()> {
     let token = graph_token(client)?;
     let url = format!(
         "{GRAPH}/me/messages/{}?$select=subject,from,toRecipients,ccRecipients,bccRecipients,receivedDateTime,hasAttachments,body",
-        encode(id)
+        path_id(id)?
     );
     let m: MessageFull = check(
         client
@@ -259,7 +262,7 @@ pub fn reply(client: &Client, id: &str, body: &str, all: bool, attach: &[PathBuf
         let verb = if all { "replyAll" } else { "reply" };
         check(
             client
-                .post(format!("{GRAPH}/me/messages/{}/{verb}", encode(id)))
+                .post(format!("{GRAPH}/me/messages/{}/{verb}", path_id(id)?))
                 .bearer_auth(&token)
                 .json(&json!({ "comment": comment }))
                 .send()?,
@@ -269,7 +272,7 @@ pub fn reply(client: &Client, id: &str, body: &str, all: bool, attach: &[PathBuf
         let verb = if all { "createReplyAll" } else { "createReply" };
         let draft: Created = check(
             client
-                .post(format!("{GRAPH}/me/messages/{}/{verb}", encode(id)))
+                .post(format!("{GRAPH}/me/messages/{}/{verb}", path_id(id)?))
                 .bearer_auth(&token)
                 .json(&json!({ "comment": comment }))
                 .send()?,
@@ -342,7 +345,7 @@ impl AttachmentHead {
 fn fetch_attachments(client: &Client, token: &str, id: &str) -> Result<Vec<AttachmentHead>> {
     let mut url = format!(
         "{GRAPH}/me/messages/{}/attachments?$select=id,name,size,contentType",
-        encode(id)
+        path_id(id)?
     );
     let mut all = Vec::new();
     loop {
@@ -372,7 +375,7 @@ pub fn attachments(client: &Client, id: &str) -> Result<()> {
 // Keep only the final path component of an attacker-named attachment, drop control characters and
 // leading dots, so a download cannot escape the output directory or write a dotfile; an empty, "."
 // or ".." name falls back to a fixed stem.
-fn safe_name(name: Option<&str>, fallback: &str) -> String {
+pub fn safe_name(name: Option<&str>, fallback: &str) -> String {
     let cleaned = name
         .and_then(|n| Path::new(n).file_name())
         .and_then(|n| n.to_str())
@@ -396,6 +399,7 @@ fn truncate_name(name: &str, max_bytes: usize) -> String {
     let ext = Path::new(name)
         .extension()
         .and_then(|e| e.to_str())
+        .filter(|e| e.len() <= 32)
         .map(|e| format!(".{e}"))
         .unwrap_or_default();
     let stem = &name[..name.len() - ext.len()];
@@ -406,21 +410,25 @@ fn truncate_name(name: &str, max_bytes: usize) -> String {
     format!("{}{}", &stem[..end], ext)
 }
 
-fn unique_path(dir: &Path, name: &str) -> PathBuf {
-    let candidate = dir.join(name);
-    if !candidate.exists() {
-        return candidate;
-    }
+// Creates the file exclusively, so a clash cannot overwrite; a taken name gets a numbered copy, and
+// the loop retries past a name another writer claimed between the check and the create.
+pub fn create_unique(dir: &Path, name: &str) -> Result<(PathBuf, fs::File)> {
     let stem = Path::new(name).file_stem().and_then(|s| s.to_str()).unwrap_or(name);
     let ext = Path::new(name).extension().and_then(|s| s.to_str());
-    for i in 1.. {
-        let cand = match ext {
-            Some(e) => format!("{stem} ({i}).{e}"),
-            None => format!("{stem} ({i})"),
+    for i in 0.. {
+        let candidate = match (i, ext) {
+            (0, _) => dir.join(name),
+            (_, Some(e)) => dir.join(format!("{stem} ({i}).{e}")),
+            (_, None) => dir.join(format!("{stem} ({i})")),
         };
-        let p = dir.join(cand);
-        if !p.exists() {
-            return p;
+        match OpenOptions::new().write(true).create_new(true).open(&candidate) {
+            Ok(file) => return Ok((candidate, file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                return Err(e).with_context(|| {
+                    format!("writing {}", one_line(&candidate.display().to_string()))
+                })
+            }
         }
     }
     unreachable!()
@@ -450,7 +458,7 @@ pub fn download(client: &Client, id: &str, attachment: Option<&str>, out: &Path)
             client
                 .get(format!(
                     "{GRAPH}/me/messages/{}/attachments/{}/$value",
-                    encode(id),
+                    path_id(id)?,
                     encode(&a.id)
                 ))
                 .bearer_auth(&token)
@@ -459,12 +467,7 @@ pub fn download(client: &Client, id: &str, attachment: Option<&str>, out: &Path)
         )?
         .bytes()?;
         let name = safe_name(a.name.as_deref(), &format!("attachment-{n}"));
-        let path = unique_path(out, &name);
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .with_context(|| format!("writing {}", one_line(&path.display().to_string())))?;
+        let (path, mut file) = create_unique(out, &name)?;
         file.write_all(&bytes)?;
         println!("{}  ({} bytes)", one_line(&path.display().to_string()), bytes.len());
     }
@@ -581,5 +584,8 @@ mod tests {
     fn safe_name_caps_length() {
         let long = "a".repeat(300);
         assert!(safe_name(Some(&long), "x").len() <= 200);
+        let long_ext = format!("a.{}", "x".repeat(250));
+        let name = safe_name(Some(&long_ext), "x");
+        assert!(name.len() <= 200 && name.starts_with("a."), "{name}");
     }
 }

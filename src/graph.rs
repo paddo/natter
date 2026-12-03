@@ -15,7 +15,7 @@ const TEAMS_CLIENT: &str = "1fec8e78-bce4-4aaf-ab1b-5451cc387264";
 const OFFICE_CLIENT: &str = "d3590ed6-52b3-4102-aeff-aad2292ab01c";
 const AUTHORITY: &str = "https://login.microsoftonline.com/organizations/oauth2/v2.0";
 const NATIVE_SCOPE: &str = "offline_access openid profile https://api.spaces.skype.com/.default";
-const GRAPH_SCOPE: &str = "https://graph.microsoft.com/Chat.ReadWrite https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send offline_access";
+const GRAPH_SCOPE: &str = "https://graph.microsoft.com/Chat.ReadWrite https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send https://graph.microsoft.com/Files.ReadWrite.All https://graph.microsoft.com/Calendars.ReadWrite https://graph.microsoft.com/Contacts.ReadWrite https://graph.microsoft.com/Tasks.ReadWrite offline_access";
 
 pub const GRAPH: &str = "https://graph.microsoft.com/v1.0";
 
@@ -96,8 +96,19 @@ pub fn encode(s: &str) -> String {
     urlencoding::encode(s).into_owned()
 }
 
+// A user-supplied id goes into a URL path, so reject the segments a path resolves away (empty, "."
+// or "..") before encoding; otherwise `events/..` would normalise to the whole collection.
+pub(crate) fn path_id(s: &str) -> Result<String> {
+    if s.trim().is_empty() || s == "." || s == ".." {
+        bail!("invalid id {s:?}");
+    }
+    Ok(encode(s))
+}
+
 pub(crate) fn unsafe_char(c: char) -> bool {
     c.is_control()
+        || c == '\u{2028}'
+        || c == '\u{2029}'
         || ('\u{202a}'..='\u{202e}').contains(&c)
         || ('\u{2066}'..='\u{2069}').contains(&c)
 }
@@ -121,6 +132,24 @@ pub fn only_graph(url: &str) -> Result<&str> {
     } else {
         bail!("refusing a pagination link that is not on graph.microsoft.com")
     }
+}
+
+// The machine's IANA time zone from the /etc/localtime symlink, which Graph accepts; UTC if unknown.
+// The FOCI token has no MailboxSettings scope, so the mailbox zone is out of reach.
+pub(crate) fn local_tz() -> String {
+    fs::read_link("/etc/localtime")
+        .ok()
+        .and_then(|p| tz_from_link(&p.to_string_lossy()))
+        .unwrap_or_else(|| "UTC".to_string())
+}
+
+pub(crate) fn tz_from_link(target: &str) -> Option<String> {
+    let zone = target.rsplit_once("zoneinfo/").map(|(_, z)| z)?;
+    let zone = zone
+        .strip_prefix("posix/")
+        .or_else(|| zone.strip_prefix("right/"))
+        .unwrap_or(zone);
+    (!zone.is_empty()).then(|| zone.to_string())
 }
 
 // Render a message body from Markdown so code fences keep their whitespace and formatting shows.
@@ -170,7 +199,7 @@ pub fn check(resp: Response) -> Result<Response> {
         return Ok(resp);
     }
     let body = resp.text().unwrap_or_default();
-    bail!("Graph returned {status}: {}", snippet(&body))
+    bail!("Graph returned {status}: {}", one_line(&snippet(&body)))
 }
 
 // Device-code against the Teams client asks only for a Teams-native scope, which the tenant has
@@ -234,10 +263,11 @@ pub fn graph_token(client: &Client) -> Result<String> {
         ],
     )?;
     if let Some(e) = tr.error {
+        let desc = one_line(&snippet(&tr.error_description.unwrap_or_default()));
         if e == "invalid_grant" {
-            bail!("session expired; run `natter login`");
+            bail!("session invalid; run `natter login` if it expired, or a requested scope is not consented in your tenant: {desc}");
         }
-        bail!("token redeem failed ({e}): {}", tr.error_description.unwrap_or_default());
+        bail!("token redeem failed ({e}): {desc}");
     }
     let access = tr
         .access_token
@@ -288,6 +318,29 @@ mod tests {
     #[test]
     fn plain_to_html_escapes_and_breaks() {
         assert_eq!(plain_to_html("a & <b>\nc"), "a &amp; &lt;b><br>c");
+    }
+
+    #[test]
+    fn tz_from_link_reads_iana_name() {
+        assert_eq!(
+            tz_from_link("/var/db/timezone/zoneinfo/Australia/Sydney").as_deref(),
+            Some("Australia/Sydney")
+        );
+        assert_eq!(
+            tz_from_link("/usr/share/zoneinfo/posix/Europe/Paris").as_deref(),
+            Some("Europe/Paris")
+        );
+        assert_eq!(
+            tz_from_link("/mnt/zoneinfo/usr/share/zoneinfo/Asia/Tokyo").as_deref(),
+            Some("Asia/Tokyo")
+        );
+        assert_eq!(tz_from_link("/x/zoneinfo/"), None);
+        assert_eq!(tz_from_link("/etc/localtime"), None);
+    }
+
+    #[test]
+    fn one_line_drops_line_and_paragraph_separators() {
+        assert_eq!(one_line("a\u{2028}b\u{2029}c"), "abc");
     }
 
     #[test]
