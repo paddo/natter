@@ -167,19 +167,16 @@ pub fn send(
 ) -> Result<()> {
     let token = graph_token(client)?;
     let (id, label) = resolve_chat_labelled(client, &token, chat)?;
-    if attach.is_empty() {
-        let body = if plain {
-            serde_json::json!({ "contentType": "text", "content": message })
-        } else {
-            serde_json::json!({ "contentType": "html", "content": to_html(message) })
-        };
-        return post(client, &token, &id, label.as_deref(), serde_json::json!({ "body": body }), &[]);
-    }
+    // Teams drops the line breaks of a text body, so a plain message goes as HTML too.
     let mut html = if plain {
         plain_to_html(message)
     } else {
         to_html(message)
     };
+    if attach.is_empty() {
+        let body = serde_json::json!({ "contentType": "html", "content": html });
+        return post(client, &token, &id, label.as_deref(), serde_json::json!({ "body": body }), &[]);
+    }
     // Read every file before uploading any, so a bad path fails before anything is shared.
     let files = attach
         .iter()
