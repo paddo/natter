@@ -46,7 +46,7 @@ natter mail download <message-id> [--attachment <id>] [--out <dir>]
 
 Calendar:
 ```
-natter cal list [--days <n>]
+natter cal list [--days <n>] [--back <n>]
 natter cal create --subject <s> --start <local> --end <local> [--attendee <addr>]... [--online] [--location <l>] [--body <b>] [--tz <zone>] [--plain]
 natter cal show <event-id>
 natter cal respond <event-id> <accept|decline|tentative> [--comment <c>] [--no-notify]

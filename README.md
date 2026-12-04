@@ -50,6 +50,7 @@ natter mail download <message-id> --out ./dir       # all attachments; --attachm
 
 # Outlook calendar
 natter cal list --days 7                             # upcoming events with their ids
+natter cal list --back 14 --days 14                  # the last two weeks' events
 natter cal create --subject "Sync" \
   --start 2026-12-05T14:00:00 --end 2026-12-05T14:30:00 \
   --attendee a@b.com --online                        # repeat --attendee; --online adds a Teams link
@@ -77,7 +78,7 @@ natter task delete <task-id>                          # remove
 
 Message bodies (Teams `send`, mail `send` and `reply`, calendar `create`) are rendered from Markdown, so ```code``` fences keep their whitespace, and `**bold**`, lists and links format. Pass `--plain` to send the text as typed.
 
-`cal list` shows events in the machine's time zone. `cal create` invites each `--attendee` by email, and `--online` makes it a Teams meeting with a join link; times take the machine's time zone (from `/etc/localtime`) unless you pass `--tz`. `cal respond`, `cancel` and `delete` act on an event by id.
+`cal list` shows events in the machine's time zone. `--back` starts the window that many days before now. `cal create` invites each `--attendee` by email, and `--online` makes it a Teams meeting with a join link; times take the machine's time zone (from `/etc/localtime`) unless you pass `--tz`. `cal respond`, `cancel` and `delete` act on an event by id.
 
 `contacts` and `task` work your Outlook contacts and Microsoft To Do. A task list is matched by a case-insensitive substring of its name, or defaults to your default list; `task done` and `task delete` take a task id from `task list`.
 

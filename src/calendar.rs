@@ -116,9 +116,9 @@ fn when(dt: Option<&str>) -> String {
     one_line(dt.get(..16).unwrap_or(dt)).replacen('T', " ", 1)
 }
 
-pub fn list(client: &Client, days: u32) -> Result<()> {
+pub fn list(client: &Client, days: u32, back: u32) -> Result<()> {
     let token = graph_token(client)?;
-    let now = now_secs();
+    let now = now_secs() - i64::from(back) * 86400;
     let url = format!(
         "{GRAPH}/me/calendarView?startDateTime={}&endDateTime={}&$select=subject,start,location,isOnlineMeeting&$orderby=start/dateTime&$top=50",
         epoch_to_iso(now),
