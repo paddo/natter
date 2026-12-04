@@ -72,10 +72,13 @@ enum Cmd {
 
 #[derive(Subcommand)]
 enum CalCmd {
-    /// List upcoming events
+    /// List events from now, or from --back days ago, for --days days
     List {
         #[arg(long, default_value_t = 7, value_parser = clap::value_parser!(u32).range(1..))]
         days: u32,
+        /// Start this many days before now
+        #[arg(long, default_value_t = 0)]
+        back: u32,
     },
     /// Create an event and invite attendees
     Create {
@@ -286,7 +289,7 @@ fn main() -> Result<()> {
             }
         },
         Cmd::Cal { cmd } => match cmd {
-            CalCmd::List { days } => calendar::list(&client, days),
+            CalCmd::List { days, back } => calendar::list(&client, days, back),
             CalCmd::Create {
                 subject,
                 start,
