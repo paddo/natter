@@ -30,6 +30,28 @@ struct Chat {
     topic: Option<String>,
     #[serde(default)]
     members: Vec<Member>,
+    viewpoint: Option<Viewpoint>,
+    #[serde(rename = "lastMessagePreview")]
+    last_message: Option<LastMessage>,
+}
+
+#[derive(Deserialize)]
+struct Viewpoint {
+    #[serde(rename = "lastMessageReadDateTime")]
+    last_read: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct LastMessage {
+    #[serde(rename = "createdDateTime")]
+    created: Option<String>,
+}
+
+// Graph drops trailing zeros from the fraction, so "38.99Z" and "38.990Z" are the same instant.
+fn instant(utc: &str) -> (&str, String) {
+    let utc = utc.trim_end_matches('Z');
+    let (seconds, fraction) = utc.split_once('.').unwrap_or((utc, ""));
+    (seconds, format!("{fraction:0<9}"))
 }
 
 #[derive(Deserialize)]
@@ -63,6 +85,17 @@ impl Chat {
         members == wanted
     }
 
+    // Sending a message moves the read time to that message, so the user's own last message is read.
+    fn is_unread(&self) -> bool {
+        let Some(created) = self.last_message.as_ref().and_then(|m| m.created.as_deref()) else {
+            return false;
+        };
+        match self.viewpoint.as_ref().and_then(|v| v.last_read.as_deref()) {
+            Some(read) => instant(created) > instant(read),
+            None => true,
+        }
+    }
+
     fn label(&self) -> String {
         self.topic.clone().unwrap_or_else(|| {
             self.members
@@ -75,7 +108,7 @@ impl Chat {
 }
 
 fn fetch_chats(client: &Client, token: &str) -> Result<Vec<Chat>> {
-    let url = format!("{GRAPH}/me/chats?$top=50&$expand=members");
+    let url = format!("{GRAPH}/me/chats?$top=50&$expand=members,lastMessagePreview");
     let mut chats = Vec::new();
     pages(client, token, url, None, |page: Vec<Chat>| {
         chats.extend(page);
@@ -90,7 +123,8 @@ fn fetch_chats(client: &Client, token: &str) -> Result<Vec<Chat>> {
 pub fn chats(client: &Client) -> Result<()> {
     let token = graph_token(client)?;
     for c in fetch_chats(client, &token)? {
-        println!("{:9}  {:36.36}  {}", c.chat_type, one_line(&c.label()), c.id);
+        let unread = if c.is_unread() { '*' } else { ' ' };
+        println!("{unread} {:9}  {:36.36}  {}", c.chat_type, one_line(&c.label()), c.id);
     }
     Ok(())
 }
@@ -519,7 +553,7 @@ mod tests {
     }
 
     fn chat(id: &str, topic: &str) -> Chat {
-        Chat { id: id.into(), chat_type: "group".into(), topic: Some(topic.into()), members: vec![] }
+        Chat { id: id.into(), chat_type: "group".into(), topic: Some(topic.into()), members: vec![], viewpoint: None, last_message: None }
     }
 
     #[test]
@@ -535,6 +569,8 @@ mod tests {
             chat_type: "oneOnOne".into(),
             topic: None,
             members: names.iter().map(|n| Member { display_name: Some((*n).into()) }).collect(),
+            viewpoint: None,
+            last_message: None,
         };
         let chats = vec![one(&["Ada Lovelace", "Grace Hopper"]), one(&["Grace Hopper", "Ada Lovelace", "Alan Turing"])];
         assert_eq!(pick_chat(chats, "Grace Hopper, Ada Lovelace").unwrap().0, "Ada Lovelace+Grace Hopper");
@@ -570,8 +606,27 @@ mod tests {
                 Member { display_name: Some("Ada Lovelace".into()) },
                 Member { display_name: None },
             ],
+            viewpoint: None,
+            last_message: None,
         };
         assert!(!chat.is_named("ada lovelace"));
+    }
+
+    #[test]
+    fn is_unread_compares_the_last_message_with_the_read_time() {
+        let state = |read: Option<&str>, created: Option<&str>| Chat {
+            viewpoint: Some(Viewpoint { last_read: read.map(Into::into) }),
+            last_message: created.map(|c| LastMessage { created: Some(c.into()) }),
+            ..chat("a", "Release")
+        };
+        assert!(state(Some("2026-12-08T00:28:38.99Z"), Some("2026-12-08T04:42:16.269Z")).is_unread());
+        assert!(!state(Some("2026-12-08T04:42:21.065Z"), Some("2026-12-08T04:42:21.065Z")).is_unread());
+        assert!(!state(Some("2026-12-08T04:42:21.5Z"), Some("2026-12-08T04:42:21.065Z")).is_unread());
+        assert!(state(Some("2026-12-08T04:42:21Z"), Some("2026-12-08T04:42:21.065Z")).is_unread());
+        assert!(!state(Some("2026-12-08T04:42:21.99Z"), Some("2026-12-08T04:42:21.990Z")).is_unread());
+        assert!(state(None, Some("2026-12-08T04:42:21.065Z")).is_unread());
+        assert!(!state(Some("2026-12-08T04:42:21.065Z"), None).is_unread());
+        assert!(!chat("a", "Release").is_unread());
     }
 
     #[test]
