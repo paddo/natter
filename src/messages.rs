@@ -14,7 +14,7 @@ use std::{
     time::Duration,
 };
 
-use crate::chat::resolve_chat;
+use crate::chat::{fetch_chats, instant, resolve_chat};
 use crate::graph::{check, clean, encode, graph_token, one_line, pages, path_id, GRAPH};
 use crate::mail::{create_unique, safe_name};
 
@@ -151,6 +151,39 @@ pub fn read(client: &Client, chat: &str, count: u32) -> Result<()> {
         }
     }
     Ok(())
+}
+
+pub fn unread(client: &Client, count: u32) -> Result<()> {
+    let token = graph_token(client)?;
+    let chats = fetch_chats(client, &token)?;
+    let mut separate = false;
+    for c in chats.iter().filter(|c| c.is_unread()) {
+        if separate {
+            println!();
+        }
+        println!("{}", c.line());
+        separate = true;
+        match fetch_messages(client, &token, &c.id, count) {
+            Ok(messages) => {
+                let out: String = unread_messages(messages, c.last_read()).iter().map(render).collect();
+                print!("{out}");
+                separate = !out.ends_with("\n\n");
+            }
+            Err(e) => eprintln!("{}", one_line(&format!("Error: {}: {e:#}", c.id))),
+        }
+    }
+    if !chats.iter().any(|c| c.is_unread()) {
+        println!("no unread messages");
+    }
+    Ok(())
+}
+
+fn unread_messages(mut messages: Vec<Message>, read: Option<&str>) -> Vec<Message> {
+    if let Some(read) = read {
+        messages.retain(|m| m.created.as_deref().is_some_and(|c| instant(c) > instant(read)));
+    }
+    messages.reverse();
+    messages
 }
 
 fn when(at: Option<&str>) -> String {
@@ -727,6 +760,28 @@ mod tests {
 
     fn message(json: &str) -> Message {
         serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn unread_messages_are_newer_than_the_read_time_oldest_first() {
+        let newest_first = || {
+            ["2026-12-08T04:42:22Z", "2026-12-08T04:42:21.991Z", "2026-12-08T04:42:21.990Z", "2026-12-08T04:42:20.5Z"]
+                .iter()
+                .enumerate()
+                .map(|(i, at)| message(&format!(r#"{{"id":"{i}","createdDateTime":"{at}"}}"#)))
+                .chain([message(r#"{"id":"4"}"#)])
+                .collect::<Vec<_>>()
+        };
+        let ids = |read| {
+            unread_messages(newest_first(), read)
+                .iter()
+                .map(|m| m.id.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(Some("2026-12-08T04:42:21.99Z")), ["1", "0"]);
+        assert_eq!(ids(Some("2026-12-08T04:42:22.000Z")), Vec::<String>::new());
+        assert_eq!(ids(Some("2026-12-08T04:42:20Z")), ["3", "2", "1", "0"]);
+        assert_eq!(ids(None), ["4", "3", "2", "1", "0"]);
     }
 
     #[test]

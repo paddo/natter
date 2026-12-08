@@ -31,6 +31,7 @@ Teams:
 natter chats
 natter send <chat> <message> [--attach <file>]... [--plain]
 natter read <chat> [-n <count>]
+natter unread [-n <count>]
 natter download <chat> <message-id> [--out <dir>]
 ```
 
@@ -72,6 +73,7 @@ natter task delete <task-id> [--list <name>]
 
 ## Notes
 
+- `natter unread` answers "what is unread"; it marks nothing as read.
 - Date-times (`--start`, `--end`, `--due`) are local wall-clock, e.g.
   `2026-12-05T14:00:00`. The time zone is the machine's unless `--tz` is set.
 - Message and mail bodies render Markdown; `--plain` sends the text as typed.

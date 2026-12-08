@@ -41,6 +41,11 @@ enum Cmd {
         #[arg(short = 'n', long, default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..))]
         count: u32,
     },
+    /// Show the unread messages of each chat with unread messages, oldest first; marks nothing as read
+    Unread {
+        #[arg(short = 'n', long, default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..))]
+        count: u32,
+    },
     /// Download the files and images of one chat message, by the id `read` shows
     Download {
         chat: String,
@@ -273,6 +278,7 @@ fn main() -> Result<()> {
         Cmd::Chats => chat::chats(&client),
         Cmd::Send { chat, message, attach, plain } => chat::send(&client, &chat, &message, &attach, plain),
         Cmd::Read { chat, count } => messages::read(&client, &chat, count),
+        Cmd::Unread { count } => messages::unread(&client, count),
         Cmd::Download { chat, message, out } => messages::download(&client, &chat, &message, &out),
         Cmd::Mail { cmd } => match cmd {
             MailCmd::List { folder, count } => mail::list(&client, &folder, count),

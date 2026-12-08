@@ -23,8 +23,8 @@ const DRIVE_CHUNK: usize = 5 * 1024 * 1024;
 const UNNAMED: &str = "(unknown)";
 
 #[derive(Deserialize)]
-struct Chat {
-    id: String,
+pub(crate) struct Chat {
+    pub(crate) id: String,
     #[serde(rename = "chatType")]
     chat_type: String,
     topic: Option<String>,
@@ -48,7 +48,7 @@ struct LastMessage {
 }
 
 // Graph drops trailing zeros from the fraction, so "38.99Z" and "38.990Z" are the same instant.
-fn instant(utc: &str) -> (&str, String) {
+pub(crate) fn instant(utc: &str) -> (&str, String) {
     let utc = utc.trim_end_matches('Z');
     let (seconds, fraction) = utc.split_once('.').unwrap_or((utc, ""));
     (seconds, format!("{fraction:0<9}"))
@@ -86,14 +86,23 @@ impl Chat {
     }
 
     // Sending a message moves the read time to that message, so the user's own last message is read.
-    fn is_unread(&self) -> bool {
+    pub(crate) fn is_unread(&self) -> bool {
         let Some(created) = self.last_message.as_ref().and_then(|m| m.created.as_deref()) else {
             return false;
         };
-        match self.viewpoint.as_ref().and_then(|v| v.last_read.as_deref()) {
+        match self.last_read() {
             Some(read) => instant(created) > instant(read),
             None => true,
         }
+    }
+
+    pub(crate) fn last_read(&self) -> Option<&str> {
+        self.viewpoint.as_ref().and_then(|v| v.last_read.as_deref())
+    }
+
+    pub(crate) fn line(&self) -> String {
+        let unread = if self.is_unread() { '*' } else { ' ' };
+        format!("{unread} {:9}  {:36.36}  {}", self.chat_type, one_line(&self.label()), self.id)
     }
 
     fn label(&self) -> String {
@@ -107,7 +116,7 @@ impl Chat {
     }
 }
 
-fn fetch_chats(client: &Client, token: &str) -> Result<Vec<Chat>> {
+pub(crate) fn fetch_chats(client: &Client, token: &str) -> Result<Vec<Chat>> {
     let url = format!("{GRAPH}/me/chats?$top=50&$expand=members,lastMessagePreview");
     let mut chats = Vec::new();
     pages(client, token, url, None, |page: Vec<Chat>| {
@@ -123,8 +132,7 @@ fn fetch_chats(client: &Client, token: &str) -> Result<Vec<Chat>> {
 pub fn chats(client: &Client) -> Result<()> {
     let token = graph_token(client)?;
     for c in fetch_chats(client, &token)? {
-        let unread = if c.is_unread() { '*' } else { ' ' };
-        println!("{unread} {:9}  {:36.36}  {}", c.chat_type, one_line(&c.label()), c.id);
+        println!("{}", c.line());
     }
     Ok(())
 }
