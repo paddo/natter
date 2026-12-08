@@ -32,7 +32,7 @@ macOS and Linux. Upgrading from a build that used the keychain? Run `natter logi
 natter login                          # sign in once with a device code
 
 # Teams
-natter chats                          # list your chats with their ids
+natter chats                          # list your chats with their ids; * marks a chat with unread messages
 natter read "Release Chat" -n 50      # the last 50 messages, oldest first, each with its #id
 natter download "Release Chat" 1700000000000 --out ./dir   # that message's files and pasted images
 natter send "Release Chat" "ship it"  # match a chat by name, or pass a chat id

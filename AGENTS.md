@@ -14,7 +14,7 @@ that prints `not signed in; run `natter login`` means no valid token.
 Each command prints plain text to stdout and exits 0 on success. A failure
 prints `Error: ...` to stderr and exits non-zero. List commands print one item
 per line; the last whitespace-separated field is the id to pass to other
-commands.
+commands. A leading `*` in `chats` and `mail list` marks an unread item.
 
 ## Ids
 
