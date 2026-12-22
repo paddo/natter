@@ -14,7 +14,7 @@ use std::{
 
 use crate::graph::{
     check, clean, encode, graph_token, one_line, pages, path_id, plain_to_html, snippet, to_html,
-    GRAPH,
+    SendGraph, GRAPH,
 };
 
 // Graph adds an attachment under 3 MB inline; at or above it the upload-session flow is required.
@@ -162,7 +162,7 @@ pub fn read(client: &Client, id: &str) -> Result<()> {
             .get(&url)
             .bearer_auth(&token)
             .header("Prefer", "outlook.body-content-type=\"text\"")
-            .send()?,
+            .send_graph()?,
     )?
     .json()?;
     println!("From:    {}", one_line(&m.from.map(|f| f.display()).unwrap_or_default()));
@@ -227,7 +227,7 @@ pub fn send(
                 .post(format!("{GRAPH}/me/sendMail"))
                 .bearer_auth(&token)
                 .json(&json!({ "message": message, "saveToSentItems": true }))
-                .send()?,
+                .send_graph()?,
         )?;
     } else {
         let draft: Created = check(
@@ -235,7 +235,7 @@ pub fn send(
                 .post(format!("{GRAPH}/me/messages"))
                 .bearer_auth(&token)
                 .json(&message)
-                .send()?,
+                .send_graph()?,
         )?
         .json()?;
         finish_draft(client, &token, &draft.id, attach)?;
@@ -256,7 +256,7 @@ pub fn reply(client: &Client, id: &str, body: &str, all: bool, attach: &[PathBuf
                 .post(format!("{GRAPH}/me/messages/{}/{verb}", path_id(id)?))
                 .bearer_auth(&token)
                 .json(&json!({ "comment": comment }))
-                .send()?,
+                .send_graph()?,
         )?;
     } else {
         // createReply(All) returns a draft that already quotes the original beneath the comment.
@@ -266,7 +266,7 @@ pub fn reply(client: &Client, id: &str, body: &str, all: bool, attach: &[PathBuf
                 .post(format!("{GRAPH}/me/messages/{}/{verb}", path_id(id)?))
                 .bearer_auth(&token)
                 .json(&json!({ "comment": comment }))
-                .send()?,
+                .send_graph()?,
         )?
         .json()?;
         finish_draft(client, &token, &draft.id, attach)?;
@@ -283,7 +283,7 @@ fn finish_draft(client: &Client, token: &str, draft_id: &str, attach: &[PathBuf]
             let _ = client
                 .delete(format!("{GRAPH}/me/messages/{}", encode(draft_id)))
                 .bearer_auth(token)
-                .send();
+                .send_graph();
             return Err(e);
         }
     }
@@ -299,7 +299,7 @@ fn send_draft(client: &Client, token: &str, draft_id: &str) -> Result<()> {
             .bearer_auth(token)
             .header("Content-Length", "0")
             .timeout(TRANSFER_TIMEOUT)
-            .send()?,
+            .send_graph()?,
     )?;
     Ok(())
 }
@@ -444,7 +444,7 @@ pub fn download(client: &Client, id: &str, attachment: Option<&str>, out: &Path)
                 ))
                 .bearer_auth(&token)
                 .timeout(TRANSFER_TIMEOUT)
-                .send()?,
+                .send_graph()?,
         )?
         .bytes()?;
         let name = safe_name(a.name.as_deref(), &format!("attachment-{n}"));
@@ -485,7 +485,7 @@ fn add_attachment(client: &Client, token: &str, msg_id: &str, path: &Path) -> Re
                     "name": name,
                     "contentBytes": STANDARD.encode(&bytes),
                 }))
-                .send()?,
+                .send_graph()?,
         )?;
     } else {
         upload_attachment(client, token, msg_id, name, &bytes)?;
@@ -510,7 +510,7 @@ fn upload_attachment(client: &Client, token: &str, msg_id: &str, name: &str, byt
             .json(&json!({
                 "AttachmentItem": { "attachmentType": "file", "name": name, "size": bytes.len() }
             }))
-            .send()?,
+            .send_graph()?,
     )?
     .json()?;
     // The upload URL comes from an authenticated Graph response and carries its own token, so no
@@ -528,7 +528,7 @@ fn upload_attachment(client: &Client, token: &str, msg_id: &str, name: &str, byt
             .header("Content-Type", "application/octet-stream")
             .header("Content-Range", format!("bytes {}-{}/{}", start, end - 1, total))
             .body(bytes[start..end].to_vec())
-            .send()
+            .send_graph()
             .map_err(reqwest::Error::without_url)?;
         let status = resp.status();
         if !status.is_success() {

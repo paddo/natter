@@ -1,6 +1,10 @@
 use anyhow::{anyhow, bail, Context, Result};
 use pulldown_cmark::{html, CowStr, Event, Options, Parser};
-use reqwest::blocking::{Client, Response};
+use reqwest::{
+    blocking::{Client, RequestBuilder, Response},
+    header::RETRY_AFTER,
+    StatusCode, Url,
+};
 use serde::{de::DeserializeOwned, Deserialize};
 use std::{
     collections::HashSet,
@@ -20,6 +24,9 @@ const NATIVE_SCOPE: &str = "offline_access openid profile https://api.spaces.sky
 const GRAPH_SCOPE: &str = "https://graph.microsoft.com/Chat.ReadWrite https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send https://graph.microsoft.com/Files.ReadWrite.All https://graph.microsoft.com/Calendars.ReadWrite https://graph.microsoft.com/Contacts.ReadWrite https://graph.microsoft.com/Tasks.ReadWrite offline_access";
 
 pub const GRAPH: &str = "https://graph.microsoft.com/v1.0";
+const GRAPH_HOST: &str = "graph.microsoft.com";
+const MAX_RETRIES: u32 = 3;
+const MAX_RETRY_WAIT: Duration = Duration::from_secs(60);
 
 #[derive(Deserialize)]
 struct DeviceCode {
@@ -161,7 +168,7 @@ pub(crate) fn pages<T: DeserializeOwned>(
         if let Some(p) = prefer {
             req = req.header("Prefer", p);
         }
-        let page: Page<T> = check(req.send()?)?.json()?;
+        let page: Page<T> = check(req.send_graph()?)?.json()?;
         if each(page.value).is_break() {
             return Ok(());
         }
@@ -238,13 +245,61 @@ fn token_post(client: &Client, params: &[(&str, &str)]) -> Result<TokenResponse>
         .map_err(|_| anyhow!("token endpoint returned {status} with an unexpected body"))
 }
 
+pub(crate) trait SendGraph {
+    fn send_graph(self) -> reqwest::Result<Response>;
+}
+
+impl SendGraph for RequestBuilder {
+    // Graph does not process a request it answers with 429, so repeating one is safe even for a
+    // POST that sends a message. MUST NOT retry any other failure: its outcome is unknown.
+    fn send_graph(self) -> reqwest::Result<Response> {
+        let mut req = self;
+        for retry in 0..MAX_RETRIES {
+            let Some(next) = req.try_clone() else { break };
+            let resp = req.send()?;
+            if resp.status() != StatusCode::TOO_MANY_REQUESTS {
+                return Ok(resp);
+            }
+            let asked = resp.headers().get(RETRY_AFTER).map(|v| v.to_str().unwrap_or_default());
+            let Some(wait) = retry_wait(asked, retry) else {
+                return Ok(resp);
+            };
+            eprintln!("Graph is rate limiting; retrying in {}s", wait.as_secs());
+            thread::sleep(wait);
+            req = next;
+        }
+        req.send()
+    }
+}
+
+// None means do not retry: the wait is too long, or is not the whole seconds that Graph documents.
+fn retry_wait(asked: Option<&str>, retry: u32) -> Option<Duration> {
+    let seconds = match asked {
+        Some(s) => s.trim().parse().ok()?,
+        None => 2 << retry,
+    };
+    Some(Duration::from_secs(seconds)).filter(|w| *w <= MAX_RETRY_WAIT)
+}
+
 pub fn check(resp: Response) -> Result<Response> {
-    let status = resp.status();
-    if status.is_success() {
+    if resp.status().is_success() {
         return Ok(resp);
     }
+    Err(failure(resp))
+}
+
+pub(crate) fn failure(resp: Response) -> anyhow::Error {
+    let status = resp.status();
+    let call = graph_path(resp.url()).map(|p| format!(" for {p}")).unwrap_or_default();
     let body = resp.text().unwrap_or_default();
-    bail!("Graph returned {status}: {}", one_line(&snippet(&body)))
+    anyhow!("Graph returned {status}{call}: {}", one_line(&snippet(&body)))
+}
+
+// A redirect or upload-session address authorises on its own, and a /shares path encodes a file's
+// sharing link, so neither is safe to print.
+fn graph_path(url: &Url) -> Option<&str> {
+    let safe = url.host_str() == Some(GRAPH_HOST) && !url.path().contains("/shares/");
+    safe.then(|| url.path())
 }
 
 // Device-code against the Teams client asks only for a Teams-native scope, which the tenant has
@@ -327,6 +382,71 @@ pub fn graph_token(client: &Client) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{
+        io::Read,
+        net::TcpListener,
+    };
+
+    // Answers one connection per status, then reports how many requests arrived.
+    fn serve(statuses: &'static [&'static str]) -> (String, thread::JoinHandle<usize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            for status in statuses {
+                let (mut s, _) = listener.accept().unwrap();
+                let _ = s.read(&mut [0; 4096]).unwrap();
+                write!(s, "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            }
+            statuses.len()
+        });
+        (url, server)
+    }
+
+    #[test]
+    fn a_429_is_sent_again() {
+        let (url, server) = serve(&["429 Too Many Requests\r\nRetry-After: 0", "201 Created"]);
+        let resp = Client::new().post(url).body("hi").send_graph().unwrap();
+        assert_eq!(resp.status(), StatusCode::CREATED);
+        assert_eq!(server.join().unwrap(), 2);
+    }
+
+    #[test]
+    fn retries_run_out() {
+        let (url, server) = serve(&["429 Too Many Requests\r\nRetry-After: 0"; 4]);
+        let resp = Client::new().post(url).body("hi").send_graph().unwrap();
+        assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(server.join().unwrap(), 4);
+    }
+
+    // The server takes one connection, so a second send would fail instead of returning the status.
+    #[test]
+    fn a_server_error_or_a_long_wait_is_not_retried() {
+        for status in ["503 Service Unavailable", "429 Too Many Requests\r\nRetry-After: 3600"] {
+            let (url, server) = serve(Box::leak(Box::new([status])));
+            let resp = Client::new().post(url).body("hi").send_graph().unwrap();
+            assert!(status.starts_with(resp.status().as_str()));
+            assert_eq!(server.join().unwrap(), 1);
+        }
+    }
+
+    #[test]
+    fn retry_wait_follows_graph_then_backs_off() {
+        assert_eq!(retry_wait(Some("22"), 0), Some(Duration::from_secs(22)));
+        assert_eq!(retry_wait(None, 0), Some(Duration::from_secs(2)));
+        assert_eq!(retry_wait(None, 2), Some(Duration::from_secs(8)));
+        assert_eq!(retry_wait(Some("61"), 0), None);
+        assert_eq!(retry_wait(Some("Tue, 22 Dec 2026 13:21:12 GMT"), 0), None);
+    }
+
+    #[test]
+    fn only_a_graph_path_is_printed() {
+        let graph = Url::parse("https://graph.microsoft.com/v1.0/me?$select=id").unwrap();
+        assert_eq!(graph_path(&graph), Some("/v1.0/me"));
+        let signed = Url::parse("https://contoso.sharepoint.com/secret?tempauth=x").unwrap();
+        assert_eq!(graph_path(&signed), None);
+        let share = Url::parse("https://graph.microsoft.com/v1.0/shares/u!aHR0cHM/driveItem/content").unwrap();
+        assert_eq!(graph_path(&share), None);
+    }
 
     #[test]
     fn inline_tag_survives_escaped() {
