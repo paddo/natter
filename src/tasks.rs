@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::ops::ControlFlow;
 
 use crate::graph::{
-    check, encode, graph_token, local_tz, one_line, pages, path_id, prefer_tz, GRAPH,
+    check, encode, graph_token, local_tz, one_line, pages, path_id, prefer_tz, SendGraph, GRAPH,
 };
 
 #[derive(Deserialize)]
@@ -127,7 +127,7 @@ pub fn add(client: &Client, title: &str, name: Option<&str>, due: Option<&str>) 
             .post(format!("{GRAPH}/me/todo/lists/{}/tasks", encode(&list_id)))
             .bearer_auth(&token)
             .json(&task)
-            .send()?,
+            .send_graph()?,
     )?
     .json()?;
     println!("Added. {}", created.id);
@@ -141,7 +141,7 @@ pub fn delete(client: &Client, id: &str, name: Option<&str>) -> Result<()> {
         client
             .delete(format!("{GRAPH}/me/todo/lists/{}/tasks/{}", encode(&list_id), path_id(id)?))
             .bearer_auth(&token)
-            .send()?,
+            .send_graph()?,
     )?;
     println!("Deleted.");
     Ok(())
@@ -155,7 +155,7 @@ pub fn done(client: &Client, id: &str, name: Option<&str>) -> Result<()> {
             .patch(format!("{GRAPH}/me/todo/lists/{}/tasks/{}", encode(&list_id), path_id(id)?))
             .bearer_auth(&token)
             .json(&serde_json::json!({ "status": "completed" }))
-            .send()?,
+            .send_graph()?,
     )?;
     println!("Completed.");
     Ok(())

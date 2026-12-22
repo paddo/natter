@@ -7,7 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::graph::{
     check, clean, graph_token, local_tz, one_line, pages, path_id, plain_to_html, prefer_tz, to_html,
-    GRAPH,
+    SendGraph, GRAPH,
 };
 
 #[derive(Deserialize)]
@@ -193,7 +193,7 @@ pub fn create(
             .post(format!("{GRAPH}/me/events"))
             .bearer_auth(&token)
             .json(&event)
-            .send()?,
+            .send_graph()?,
     )?
     .json()?;
     println!("Created.{}", created.web_link.map(|l| format!(" {l}")).unwrap_or_default());
@@ -228,7 +228,7 @@ pub fn show(client: &Client, id: &str) -> Result<()> {
             ))
             .bearer_auth(&token)
             .header("Prefer", prefer_tz())
-            .send()?,
+            .send_graph()?,
     )?
     .json()?;
     println!("Subject:   {}", one_line(e.subject.as_deref().unwrap_or("(no subject)")));
@@ -273,7 +273,7 @@ pub fn cancel(client: &Client, id: &str, comment: Option<&str>) -> Result<()> {
             .post(format!("{GRAPH}/me/events/{}/cancel", path_id(id)?))
             .bearer_auth(&token)
             .json(&body)
-            .send()?,
+            .send_graph()?,
     )?;
     println!("Cancelled.");
     Ok(())
@@ -291,7 +291,7 @@ pub fn respond(client: &Client, id: &str, response: &str, comment: Option<&str>,
             .post(format!("{GRAPH}/me/events/{}/{response}", path_id(id)?))
             .bearer_auth(&token)
             .json(&body)
-            .send()?,
+            .send_graph()?,
     )?;
     println!("Responded: {response}.");
     Ok(())
@@ -303,7 +303,7 @@ pub fn delete(client: &Client, id: &str) -> Result<()> {
         client
             .delete(format!("{GRAPH}/me/events/{}", path_id(id)?))
             .bearer_auth(&token)
-            .send()?,
+            .send_graph()?,
     )?;
     println!("Deleted.");
     Ok(())

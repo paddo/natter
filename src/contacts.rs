@@ -4,7 +4,7 @@ use serde::Deserialize;
 use std::collections::HashSet;
 use std::ops::ControlFlow;
 
-use crate::graph::{check, graph_token, one_line, pages, path_id, GRAPH};
+use crate::graph::{check, graph_token, one_line, pages, path_id, SendGraph, GRAPH};
 
 #[derive(Deserialize)]
 struct Contact {
@@ -101,7 +101,7 @@ pub fn add(
             .post(format!("{GRAPH}/me/contacts"))
             .bearer_auth(&token)
             .json(&contact)
-            .send()?,
+            .send_graph()?,
     )?
     .json()?;
     println!("Added. {}", created.id);
@@ -114,7 +114,7 @@ pub fn delete(client: &Client, id: &str) -> Result<()> {
         client
             .delete(format!("{GRAPH}/me/contacts/{}", path_id(id)?))
             .bearer_auth(&token)
-            .send()?,
+            .send_graph()?,
     )?;
     println!("Deleted.");
     Ok(())

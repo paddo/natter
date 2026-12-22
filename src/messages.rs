@@ -15,7 +15,7 @@ use std::{
 };
 
 use crate::chat::{fetch_chats, instant, resolve_chat};
-use crate::graph::{check, clean, encode, graph_token, one_line, pages, path_id, GRAPH};
+use crate::graph::{check, clean, encode, graph_token, one_line, pages, path_id, SendGraph, GRAPH};
 use crate::mail::{create_unique, safe_name};
 
 // Graph's largest page of chat messages.
@@ -635,7 +635,7 @@ pub fn download(client: &Client, chat: &str, message_id: &str, out: &Path) -> Re
         encode(&chat_id),
         path_id(message_id)?
     );
-    let m: Message = check(client.get(&message_url).bearer_auth(&token).send()?)?.json()?;
+    let m: Message = check(client.get(&message_url).bearer_auth(&token).send_graph()?)?.json()?;
     let files: Vec<&Attachment> = m.files().collect();
     let images = m.images();
     if files.is_empty() && images.is_empty() {
@@ -666,7 +666,7 @@ pub fn download(client: &Client, chat: &str, message_id: &str, out: &Path) -> Re
                     .get(format!("{message_url}/hostedContents/{}/$value", encode(id)))
                     .bearer_auth(&token)
                     .timeout(TRANSFER_TIMEOUT)
-                    .send()?,
+                    .send_graph()?,
             )?;
             let ext = match resp
                 .headers()
@@ -709,7 +709,7 @@ fn shared_file(client: &Client, token: &str, url: &str) -> Result<Response> {
         ))
         .bearer_auth(token)
         .timeout(TRANSFER_TIMEOUT)
-        .send()
+        .send_graph()
         .map_err(reqwest::Error::without_url)?;
     if !resp.status().is_redirection() {
         return check(resp);
@@ -726,7 +726,7 @@ fn shared_file(client: &Client, token: &str, url: &str) -> Result<Response> {
     let resp = client
         .get(&to)
         .timeout(TRANSFER_TIMEOUT)
-        .send()
+        .send_graph()
         .map_err(|e| e.without_url())?;
     if !resp.status().is_success() {
         bail!("the file's download address returned {}", resp.status());
