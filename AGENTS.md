@@ -18,7 +18,8 @@ commands. A leading `*` in `chats` and `mail list` marks an unread item.
 
 When Graph rate limits a request, the command waits for as long as Graph asks, up to
 60 seconds a time, and tries again up to three times. It prints a note to stderr
-each time. A `429` error means the retries ran out or the wait was longer.
+each time. A `429` error means the retries ran out, the wait was longer or Graph gave no usable
+wait.
 
 ## Ids
 
