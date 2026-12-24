@@ -514,7 +514,7 @@ pub fn resolve_chat(client: &Client, token: &str, needle: &str) -> Result<String
 }
 
 // The chat id, plus its label when a name (not an id) selected it, so send can show the target.
-fn resolve_chat_labelled(
+pub(crate) fn resolve_chat_labelled(
     client: &Client,
     token: &str,
     needle: &str,

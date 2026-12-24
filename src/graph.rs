@@ -44,11 +44,19 @@ struct TokenResponse {
     error_description: Option<String>,
 }
 
-fn token_path() -> Result<PathBuf> {
-    let home = std::env::var_os("HOME")
+pub(crate) fn home() -> Result<PathBuf> {
+    std::env::var_os("HOME")
         .filter(|h| !h.is_empty())
-        .ok_or_else(|| anyhow!("HOME is not set"))?;
-    Ok(PathBuf::from(home).join(".config/natter/refresh_token"))
+        .map(PathBuf::from)
+        .ok_or_else(|| anyhow!("HOME is not set"))
+}
+
+pub(crate) fn config_dir() -> Result<PathBuf> {
+    Ok(home()?.join(".config/natter"))
+}
+
+fn token_path() -> Result<PathBuf> {
+    Ok(config_dir()?.join("refresh_token"))
 }
 
 fn read_token() -> Result<String> {

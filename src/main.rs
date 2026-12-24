@@ -4,6 +4,7 @@ mod contacts;
 mod graph;
 mod mail;
 mod messages;
+mod schedule;
 mod tasks;
 
 use anyhow::{Context, Result};
@@ -34,7 +35,17 @@ enum Cmd {
         /// send as plain text instead of rendering Markdown
         #[arg(long)]
         plain: bool,
+        /// send later, at this local time, e.g. 2026-12-05T14:00 (macOS only)
+        #[arg(long)]
+        at: Option<String>,
     },
+    /// List the messages `send --at` holds, and any that failed
+    Scheduled,
+    /// Remove a scheduled message by the id `scheduled` shows
+    Unschedule { id: String },
+    /// Send the scheduled messages that are due; launchd runs this
+    #[command(hide = true)]
+    RunScheduled,
     /// Show a chat's recent messages, oldest first, with each message's id
     Read {
         chat: String,
@@ -276,7 +287,13 @@ fn main() -> Result<()> {
     match cmd {
         Cmd::Login => graph::login(&client),
         Cmd::Chats => chat::chats(&client),
-        Cmd::Send { chat, message, attach, plain } => chat::send(&client, &chat, &message, &attach, plain),
+        Cmd::Send { chat, message, attach, plain, at: None } => chat::send(&client, &chat, &message, &attach, plain),
+        Cmd::Send { chat, message, attach, plain, at: Some(at) } => {
+            schedule::add(&client, &chat, &message, &attach, plain, &at)
+        }
+        Cmd::Scheduled => schedule::list(),
+        Cmd::Unschedule { id } => schedule::remove(&id),
+        Cmd::RunScheduled => schedule::run(&client),
         Cmd::Read { chat, count } => messages::read(&client, &chat, count),
         Cmd::Unread { count } => messages::unread(&client, count),
         Cmd::Download { chat, message, out } => messages::download(&client, &chat, &message, &out),
