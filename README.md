@@ -38,6 +38,9 @@ natter unread -n 20                   # the unread messages of each unread chat,
 natter download "Release Chat" 1700000000000 --out ./dir   # that message's files and pasted images
 natter send "Release Chat" "ship it"  # match a chat by name, or pass a chat id
 natter send "Release Chat" "notes" --attach notes.pdf   # repeat --attach for more files
+natter send "Release Chat" "morning" --at 2026-12-07T08:00   # send later, local time (macOS)
+natter scheduled                      # messages waiting to go, and any that failed, with their ids
+natter unschedule <id>                # remove one
 
 # Outlook mail
 natter mail list -n 20                              # recent inbox messages with their ids
@@ -78,6 +81,8 @@ natter task delete <task-id>                          # remove
 `read` prints each message's UTC time, sender and id, the text converted from Teams' HTML, a reply's quoted preview as `> `, and `[file] name`, `[image]` or `[card]` for what it carries. System events show in brackets, such as `[call ended]`. `unread` prints, for each chat that `chats` marks with `*`, that chat's line and then its unread messages in the `read` format, oldest first. It reads the newest `-n` messages of each chat (default 20) and shows those newer than the chat's read time. It marks nothing as read. A chat it cannot read gets its line on stdout and an error on stderr, and the other chats still print. With no unread chat it prints `no unread messages`. `download` saves a message's shared files, fetched from the sender's OneDrive or SharePoint through Graph's shares API, and its pasted images. A name that is taken gets a numbered copy. A meeting chat you are not on the roster of answers 403. Meeting recordings and transcripts need a scope natter does not have. Mail attachments at or above 3 MB upload through a Graph upload session. A Teams attachment uploads to your OneDrive `Microsoft Teams Chat Files` folder, as the Teams client does, and is shared read-only with the other chat members; a name clash gets a numbered copy rather than overwriting.
 
 Message bodies (Teams `send`, mail `send` and `reply`, calendar `create`) are rendered from Markdown, so ```code``` fences keep their whitespace, and `**bold**`, lists and links format. Pass `--plain` to send the text as typed.
+
+Graph has no scheduled send for chats, so `send --at` keeps the message on this Mac, in `~/.config/natter/scheduled`, and a launchd agent checks once a minute while any message waits. The Mac must be on and you must be logged in. If it is asleep or off at that time, the message goes when it is back, up to 12 hours late; after that it is not sent. A message is tried once: if a send fails, a notification says so and `scheduled` shows the error. `unknown` there means the run stopped part-way, so read the chat before you send again. An attachment is read at send time, so leave the file where it is.
 
 `cal list` shows events in the machine's time zone. `--back` starts the window that many days before now. `cal create` invites each `--attendee` by email, and `--online` makes it a Teams meeting with a join link; times take the machine's time zone (from `/etc/localtime`) unless you pass `--tz`. `cal respond`, `cancel` and `delete` act on an event by id.
 

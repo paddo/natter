@@ -34,7 +34,9 @@ wait.
 Teams:
 ```
 natter chats
-natter send <chat> <message> [--attach <file>]... [--plain]
+natter send <chat> <message> [--attach <file>]... [--plain] [--at <local>]
+natter scheduled
+natter unschedule <id>
 natter read <chat> [-n <count>]
 natter unread [-n <count>]
 natter download <chat> <message-id> [--out <dir>]
